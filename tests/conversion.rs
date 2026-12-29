@@ -234,7 +234,7 @@ fn native_and_scalar_agree_on_vector_boundaries() {
 fn strided_channels_end_at_the_last_visible_sample() {
     // Both sides of the compact/dense table threshold, plus incomplete
     // output blocks and very narrow images. Gaps contain invalid codes.
-    for (w, h) in [(1usize, 2049usize), (89, 23), (64, 32), (67, 35)] {
+    for (w, h) in [(1usize, 2049usize), (127, 129), (128, 128), (129, 129)] {
         let plane = w.div_ceil(2) * h.div_ceil(2);
         let convert_input = |src: Rgb<'_, u16>| {
             let mut output = vec![0u8; w * h + 2 * plane];

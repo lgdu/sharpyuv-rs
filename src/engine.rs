@@ -81,22 +81,27 @@ static SRGB8: [[u64; 1024]; 3] = {
     lut
 };
 
+#[inline(always)]
+fn measure_srgb8(rgb: &[u16], y: &mut [u16], uv: &mut [i16], gamma: impl Fn(u16) -> u16) {
+    measure_blocks(
+        rgb,
+        y,
+        uv,
+        |channel, v| SRGB8[channel][v as usize & 1023],
+        // The low words sum to at most 3*65535. The weights sum to
+        // 65536, so the rounded dot product fits in the high word.
+        |r, g, b| gamma(((r + g + b) >> 48) as u16),
+        |[a, b, c, d]| {
+            let sum = a as u32 + b as u32 + c as u32 + d as u32;
+            gamma(((sum + 2) >> 2) as u16) as i32
+        },
+    )
+}
+
 // Decode each sample once for both the linear luma and the 2x2 mean.
 fn measure(rgb: &[u16], y: &mut [u16], uv: &mut [i16], tables: Mapping) {
     match tables {
-        Mapping::Srgb8(gamma) => measure_blocks(
-            rgb,
-            y,
-            uv,
-            |channel, v| SRGB8[channel][v as usize & 1023],
-            // The low words sum to at most 3*65535. The weights sum to
-            // 65536, so the rounded dot product fits in the high word.
-            |r, g, b| gamma[((r + g + b) >> 48) as usize],
-            |[a, b, c, d]| {
-                let sum = a as u32 + b as u32 + c as u32 + d as u32;
-                gamma[((sum + 2) >> 2) as u16 as usize] as i32
-            },
-        ),
+        Mapping::Srgb8(gamma) => measure_srgb8(rgb, y, uv, |v| gamma[usize::from(v)]),
         Mapping::Dense(t) if t.gamma.len() == gamma::LEVELS => {
             let inverse = t.gamma.as_slice().try_into().unwrap();
             match t.linear.len() {
@@ -113,22 +118,22 @@ fn measure(rgb: &[u16], y: &mut [u16], uv: &mut [i16], tables: Mapping) {
             |v| t.linear[v as usize],
             |v| t.gamma[v as usize],
         ),
-        // With 8-bit RGB the working precision equals the forward knot
-        // precision. A constant bit count eliminates interpolation there.
-        Mapping::Knots(10) => measure_with(
+        Mapping::Knots(10) => measure_srgb8(rgb, y, uv, |v| gamma::srgb_gamma(v, 10)),
+        Mapping::Knots(12) => measure_with(
             rgb,
             y,
             uv,
-            |v| gamma::srgb_linear(v as usize, 10),
-            |v| gamma::srgb_gamma(v as usize, 10),
+            |v| gamma::srgb_linear(v as usize, 12),
+            |v| gamma::srgb_gamma(v as u16, 12),
         ),
-        Mapping::Knots(bits) => measure_with(
+        Mapping::Knots(14) => measure_with(
             rgb,
             y,
             uv,
-            |v| gamma::srgb_linear(v as usize, bits),
-            |v| gamma::srgb_gamma(v as usize, bits),
+            |v| gamma::srgb_linear(v as usize, 14),
+            |v| gamma::srgb_gamma(v as u16, 14),
         ),
+        Mapping::Knots(_) => unreachable!("unsupported working precision"),
     }
 }
 
@@ -562,7 +567,7 @@ pub(crate) fn run<I: Sample, O: Sample>(
     let w = src.width.next_multiple_of(2);
     let rows = src.height.div_ceil(2);
     let bits = (src.depth + 2).min(14);
-    let tables = if transfer == Transfer::Srgb && src.width.saturating_mul(src.height) < 2048 {
+    let tables = if transfer == Transfer::Srgb && src.width.saturating_mul(src.height) < 16 * 1024 {
         Mapping::Knots(bits)
     } else if transfer == Transfer::Srgb && bits == 10 {
         Mapping::Srgb8(

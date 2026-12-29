@@ -84,7 +84,7 @@ fn curves() {
                 let expected =
                     unsafe { SharpYuvLinearToGamma(x as u32, bits as i32, transfer as i32) };
                 if transfer == gamma::Transfer::Srgb {
-                    assert_eq!(gamma::srgb_gamma(x, bits), expected);
+                    assert_eq!(gamma::srgb_gamma(x as u16, bits), expected);
                 }
                 if v != expected {
                     if diffs[1] == 0 {

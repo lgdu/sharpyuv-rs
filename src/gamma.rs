@@ -118,28 +118,53 @@ pub(crate) fn tables(t: Transfer, bits: u8) -> Result<&'static Tables, Error> {
 
 include!("knots.rs");
 
-// For thumbnails the original two small sets of knots are cheaper than
-// materializing a dense inverse table on the first conversion.
+// The 10- and 12-bit domains are exact subsets of the 14-bit domain.
+// Scaling the knot fraction and the rounding bias by the same power of
+// two preserves every interpolation result. One 32 KiB table serves all
+// three precisions without any per-image initialization.
+static FORWARD: [u16; 16384] = {
+    let mut forward = [0; 16384];
+    let mut code = 0;
+    while code < forward.len() {
+        let i = code >> 4;
+        let a = SRGB_FORWARD[i];
+        let slope = SRGB_FORWARD[i + 1] - a;
+        forward[code] = (a + ((slope * (code as i32 & 15) + 8) >> 4)) as u16;
+        code += 1;
+    }
+    forward
+};
+
 #[inline(always)]
 pub(crate) const fn srgb_linear(code: usize, bits: u8) -> i32 {
-    interp(&SRGB_FORWARD, code, bits - 10, 0)
+    debug_assert!(code < 1 << bits);
+    FORWARD[(code << (14 - bits)) & 16383] as i32
 }
 
-#[inline(always)]
-pub(crate) fn srgb_gamma(code: usize, bits: u8) -> u16 {
-    interp(&SRGB_INVERSE, code, 7, 16 - bits) as u16
-}
-
-#[inline(always)]
-const fn interp(table: &[i32], sample: usize, bits: u8, drop: u8) -> i32 {
-    let i = sample >> bits;
-    let a = table[i] >> drop;
-    if bits == 0 {
-        return a;
+// Thumbnails avoid allocating and filling the 128 KiB inverse table.
+// Each segment stores the rounded Q7 intercept (14 + 7 bits) and the
+// slope in one word. Truncate both knots before taking their difference.
+const fn segments(bits: u8) -> [u32; 512] {
+    let mut table = [0; 512];
+    let mut i = 0;
+    while i < table.len() {
+        let a = (SRGB_INVERSE[i] >> (16 - bits)) as u32;
+        let b = (SRGB_INVERSE[i + 1] >> (16 - bits)) as u32;
+        assert!(b - a < 1 << 11);
+        table[i] = ((b - a) << 21) | ((a << 7) + 64);
+        i += 1;
     }
-    let b = table[i + 1] >> drop;
-    let frac = (sample - (i << bits)) as i32;
-    a + (((b - a) * frac + (1 << (bits - 1))) >> bits)
+    table
+}
+
+static SEGMENTS: [[u32; 512]; 3] = [segments(10), segments(12), segments(14)];
+
+#[inline(always)]
+pub(crate) fn srgb_gamma(code: u16, bits: u8) -> u16 {
+    let segment = SEGMENTS[((bits - 10) / 2) as usize][usize::from(code >> 7)];
+    let base = segment & ((1 << 21) - 1);
+    let slope = segment >> 21;
+    ((base + slope * u32::from(code & 127)) >> 7) as u16
 }
 
 // The C implementation narrows each intermediate power from double to
