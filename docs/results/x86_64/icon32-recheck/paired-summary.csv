@@ -1,0 +1,2 @@
+name,before_ms,after_ms,time_saved_pct,before_kib,after_kib,iterations,passes,fnv64
+icon32,0.098728,0.097127,1.6226,1472,1588,3,1,a8ca0dbae8a39d57

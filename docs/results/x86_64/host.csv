@@ -1,2 +1,2 @@
 arch,backend,cpu,kernel,rust,cc,commit,worker_sha256,processor
-x86_64,Avx2,0,6.18.64,rustc 1.85.0 (4d91de4e4 2025-02-17),cc (Debian 14.2.0-19) 14.2.0,6e121ca49e25fa39c33b83cb137fb5e01166db04,74b8722d60ff61cae50f637544cccb55e5619ca1fe2b86d80cb69d8035b5af16,AMD EPYC 9V74 80-Core Processor
+x86_64,Avx2,0,6.18.64,rustc 1.85.0 (4d91de4e4 2025-02-17),cc (Debian 14.2.0-19) 14.2.0,499fc895112f1f80bdffa69c14e8cf5f7c61b51a,90176b62f6260edfa6850704a1138c47d3c134b82f4ad48377c479897ffb1367,AMD EPYC 9V74 80-Core Processor

@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from report import DEFAULT, TARGETS, bench, render, validate, read
+from report import DEFAULT, TARGETS, bench, icon_recheck, paired, render, validate, read
 
 
 def build(root):
@@ -13,12 +13,31 @@ def build(root):
     for arch in TARGETS:
         host, rows = validate(root / arch, arch)
         recordings = read(root / arch, "trials")
+        revisions = paired(root / arch, host, rows)
+        pairs = read(root / arch, "paired-trials") if revisions else []
+        extra = icon_recheck(root / arch, host, rows)
         for name, row in rows.items():
             row["trials"] = {
                 m: [round(int(t["ns"]) / 1e6, 6) for t in recordings
                     if t["mode"] == m and t["name"] == name and int(t["trial"]) >= 0]
                 for m in bench.MODES
             }
+            if revisions:
+                r = revisions[name]
+                row["paired"] = {
+                    "original_ms": r["before_ms"], "auto_ms": r["after_ms"],
+                    "original_kib": r["before_kib"], "auto_kib": r["after_kib"],
+                    "speedup": float(r["before_ms"]) / float(r["after_ms"]),
+                    "saved_percent": 100 * (1 - int(r["after_kib"]) / int(r["before_kib"])),
+                    "trials": {
+                        key: [round(int(t["ns"]) / 1e6, 6) for t in pairs
+                              if t["name"] == name and t["version"] == version and int(t["trial"]) >= 0]
+                        for key, version in [("original", "before"), ("auto", "after")]
+                    }
+                }
+                if name == "icon32" and extra:
+                    row["paired"]["recheck"] = [float(extra[k + "_ms"]) * 1000
+                                                for k in ("before", "after")]
         platforms[arch] = {"host": host, "results": rows}
     labels = {"gallery1": "WebP 图库 1", "gallery5": "WebP 图库 5",
               "noise": "1080p 噪声", "lines": "奇数宽高细线", "gradient": "4K 渐变",

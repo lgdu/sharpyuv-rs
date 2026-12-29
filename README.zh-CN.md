@@ -7,7 +7,7 @@
 - Rust 库没有外部依赖，构建时无需安装 C 版 SharpYUV。
 - x86-64 自动启用 AVX2，ARM64 自动启用 NEON，其他平台使用标量路径。
 - 支持 8、10、12、16 位 RGB 输入及 8、10、12 位 YUV 输出，支持奇数尺寸、交错通道和独立平面。
-- 主要工作内存随宽度增长。图像宽 8,000 像素时，行缓冲区共占 824,000 字节。
+- 主要工作内存随宽度增长。图像宽 8,000 像素时，主行缓冲区最多占用 736,000 字节，与高度无关。
 
 ## 实测表现
 
@@ -15,10 +15,12 @@
 
 | 26 张公开照片 | 加速比 | 耗时下降 | 进程峰值内存下降 |
 |---|---:|---:|---:|
-| x86-64 · AVX2 | 2.78× | 64.0% | 41.6% |
-| ARM64 · NEON | 2.83× | 64.6% | 38.9% |
+| x86-64 · AVX2 | 4.64× | 78.5% | 41.4% |
+| ARM64 · NEON | 5.37× | 81.4% | 38.4% |
 
 两张 Google WebP 图库照片和完整 Kodak 24 张照片按单图比值取几何平均。内存包含输入和输出。[40 组完整结果](docs/results/README.md)还覆盖缩略图、高位深、4800 万像素合成图、PQ 和 HLG。以上数据只衡量颜色转换。
+
+[和旧 Rust 版交替测试](docs/results/README.md#change-from-the-previous-rust-implementation)时，26 张照片全部更快。x86-64 和 ARM64 的耗时分别下降 41.6% 和 47.6%，进程峰值内存分别上升 3.9% 和 2.7%。
 
 每个平台都用 5,632 组图像对照原版的 SIMD 和标量构建。Rust 两条路径与相应基线的 Y、U、V 样本逐个一致。原版在不同架构上的部分高位深和 HDR 舍入行为有差异，详见[验证说明](docs/validation.md#why-the-reference-platform-matters)。
 
@@ -33,7 +35,7 @@ git = "https://github.com/lgdu/sharpyuv-rs.git"
 rev = "1e0b2c7b17996d15ef8ec6e842ae32bd10b1dabb"
 ```
 
-如果已将仓库克隆到应用的同级目录，把 `git` 和 `rev` 两行替换为 `path = "../sharpyuv-rs"` 即可。
+上面的 Git 示例锁定了此前公开的版本。要使用本次实测的优化版，将这份源码放到应用的同级目录，把 `git` 和 `rev` 两行替换为 `path = "../sharpyuv-rs"`。
 
 ```rust
 use sharpyuv::{convert, Options, Rgb, Yuv420};

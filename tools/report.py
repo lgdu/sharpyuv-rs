@@ -5,7 +5,7 @@ import csv
 import itertools
 from pathlib import Path
 import re
-from statistics import geometric_mean
+from statistics import geometric_mean, median
 
 import bench
 
@@ -103,13 +103,71 @@ def group(rows):
     return speed, 100 * (1 - 1 / speed), simd, saving
 
 
+def paired(folder, host, results, repeats=12):
+    """Audit the separate alternating-order Rust comparison, when supplied."""
+    if not any(folder.glob("paired-*.csv")):
+        return {}
+    workers = read(folder, "paired-host")
+    require([r["version"] for r in workers] == ["before", "after"] and
+            all(r["arch"] == host["arch"] and r["cpu"] == host["cpu"] and
+                r["backend"] == host["backend"] and
+                re.fullmatch("[0-9a-f]{64}", r["worker_sha256"]) for r in workers),
+            "paired workers or CPU mismatch")
+    require(workers[0]["worker_sha256"] != workers[1]["worker_sha256"] == host["worker_sha256"],
+            "unexpected paired worker")
+    trials = read(folder, "paired-trials")
+    summaries = read(folder, "paired-summary")
+    block_size = 2 * (repeats + 2)
+    require(len(trials) == len(results) * block_size and len(summaries) == len(results),
+            "incomplete paired comparison")
+    order = [(str(i), m) for i in range(-2, repeats) for m in
+             (("before", "after") if i % 2 == 0 else ("after", "before"))]
+    out = {}
+    for i, (name, summary) in enumerate(zip(results, summaries, strict=True)):
+        rows = trials[i * block_size:(i + 1) * block_size]
+        require([(t["trial"], t["version"]) for t in rows] == order, f"paired order for {name}")
+        keys = ("name", "fnv64", "iterations", "passes")
+        require(all(t[k] == summary[k] == results[name][k] for t in rows for k in keys)
+                and all(int(t["ns"]) > 0 and int(t["peak_kib"]) > 0 for t in rows),
+                f"paired output or measurement for {name}")
+        times = []
+        for version in ("before", "after"):
+            valid = [t for t in rows if t["version"] == version and int(t["trial"]) >= 0]
+            ns = median(int(t["ns"]) for t in valid)
+            peak = max(int(t["peak_kib"]) for t in valid)
+            require(summary[version + "_ms"] == f"{ns / 1e6:.6f}" and
+                    int(summary[version + "_kib"]) == peak, f"paired summary for {name}")
+            times.append(ns)
+        require(summary["time_saved_pct"] == f"{100 * (1 - times[1] / times[0]):.4f}",
+                f"paired time saving for {name}")
+        out[name] = summary
+    return out
+
+
+def icon_recheck(folder, host, results):
+    extra = folder / "icon32-recheck"
+    if not extra.exists():
+        return None
+    require(read(extra, "paired-host") == read(folder, "paired-host"), "recheck worker mismatch")
+    return paired(extra, host, {"icon32": results["icon32"]}, 240)["icon32"]
+
+
 def render(root):
     runs = {arch: validate(root / arch, arch) for arch in TARGETS}
-    require(len({h["commit"] for h, _ in runs.values()}) == 1, "different source revisions")
     revision = runs["x86_64"][0]["commit"]
+    same_revision = len({h["commit"] for h, _ in runs.values()}) == 1
+    trees = {h.get("source_tree", "") for h, _ in runs.values()}
+    require(len(trees) == 1, "different source trees")
+    source = f"Both Linux runs used revision `{revision}`. "
+    if not same_revision:
+        tree, = trees
+        require(re.fullmatch("[0-9a-f]{40}", tree), "missing shared source tree")
+        source = (f"Both runs used the complete source tree of revision `{revision}`. "
+                  f"The ARM64 runner used a separate snapshot with the identical Git tree `{tree}`. "
+                  "Each host file records its checkout and the SHA-256 of its worker. ")
     pages = [
         "# Native SharpYUV measurements", "",
-        f"Both Linux runs used revision `{revision}`. "
+        source +
         "The baseline is SharpYUV 0.4.2 from libwebp 1.6.0 with SIMD enabled. "
         "Each trial performs one complete RGB to YUV 4:2:0 conversion on one logical CPU.", "",
         "For each input and implementation we discard two warm-ups, take the median of 12 "
@@ -135,6 +193,43 @@ def render(root):
                          f"| {simd:.2f}× | {mem:.1f}% |")
     pages += ["", "The two HDR cases amplify the effect of caching the original transfer "
               "equations. They do not predict the speedup of an HEIC, AVIF or WebP codec.", ""]
+    comparisons = {arch: paired(root / arch, *run) for arch, run in runs.items()}
+    if any(comparisons.values()):
+        require(all(comparisons.values()), "missing paired data on one architecture")
+        pages += ["## Change from the previous Rust implementation", "",
+                  "This separate run alternates the two Rust workers on one logical CPU. "
+                  "Each input has 12 timed calls per revision after two discarded rounds. "
+                  "Both workers use automatic SIMD dispatch and must match their linked C "
+                  "reference, the output digest, the iteration count and the number of sweeps. "
+                  "The group values use the geometric mean of the per-image ratios. "
+                  "See the [revision and build instructions](../validation.md#compare-two-rust-revisions).", "",
+                  "| CPU | Group | Faster | Before / after | Time saved | Peak RSS saved |",
+                  "|---|---|---:|---:|---:|---:|"]
+        for arch, rows in comparisons.items():
+            for group_name, subset in groups:
+                items = [rows[s[0]] for s in subset]
+                time = geometric_mean(float(r["after_ms"]) / float(r["before_ms"]) for r in items)
+                memory = geometric_mean(int(r["after_kib"]) / int(r["before_kib"]) for r in items)
+                wins = sum(float(r["time_saved_pct"]) > 0 for r in items)
+                pages.append(f"| {arch} | {group_name} | {wins}/{len(items)} | {1/time:.2f}× "
+                             f"| {100*(1-time):.1f}% | {100*(1-memory):.1f}% |")
+        pages += [""]
+        for arch, rows in comparisons.items():
+            slower = [f"{name} ({-float(r['time_saved_pct']):.1f}% longer)" for name, r in rows.items()
+                      if float(r["time_saved_pct"]) < 0]
+            note = ("The following inputs took longer in this run — " + ", ".join(slower)
+                    if slower else "No input was slower")
+            pages += [f"**{arch}** · [Workers]({arch}/paired-host.csv) · "
+                      f"[Per-input comparison]({arch}/paired-summary.csv) · "
+                      f"[Raw trials]({arch}/paired-trials.csv). {note}.", ""]
+            extra = icon_recheck(root / arch, *runs[arch])
+            if extra:
+                path = f"{arch}/icon32-recheck"
+                pages += [f"A separate 240-round check of `icon32` used the same workers. "
+                          f"Median time changed from {float(extra['before_ms'])*1000:.1f} µs to "
+                          f"{float(extra['after_ms'])*1000:.1f} µs. "
+                          "The group counts and ratios above use the original 12 rounds. "
+                          f"[Summary]({path}/paired-summary.csv) · [Trials]({path}/paired-trials.csv).", ""]
     for arch, (host, results) in runs.items():
         backend = host["backend"].upper()
         c = "SSE2" if arch == "x86_64" else "NEON"
@@ -191,6 +286,6 @@ if __name__ == "__main__":
     report = render(opts.root)
     if opts.check:
         require(report == (opts.root / "README.md").read_text(), "stale results report")
-        print("Verified 3,360 trials, both differential suites and the generated report")
+        print("Verified both differential suites, all recorded trials and the generated report")
     else:
         print(report, end="")
