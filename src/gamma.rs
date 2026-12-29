@@ -88,15 +88,7 @@ pub(crate) fn tables(t: Transfer, bits: u8) -> Result<&'static Tables, Error> {
             .try_reserve_exact(LEVELS)
             .map_err(|_| Error::Allocation)?;
         gamma.resize(LEVELS, 0);
-        let drop = 16 - bits;
-        for (row, pair) in gamma.chunks_exact_mut(128).zip(SRGB_INVERSE.windows(2)) {
-            // Upstream truncates each knot BEFORE interpolating.
-            let a = pair[0] >> drop;
-            let slope = (pair[1] >> drop) - a;
-            for (i, value) in row.iter_mut().enumerate() {
-                *value = (a + ((slope * i as i32 + 64) >> 7)) as u16;
-            }
-        }
+        fill_srgb(bits, &mut gamma);
     } else if curve == Transfer::Linear {
         linear.extend(0..=max as i32);
         gamma
@@ -116,16 +108,31 @@ pub(crate) fn tables(t: Transfer, bits: u8) -> Result<&'static Tables, Error> {
     Ok(cell.get_or_init(|| Tables { linear, gamma }))
 }
 
+pub(crate) fn fill_srgb(bits: u8, gamma: &mut [u16]) {
+    debug_assert_eq!(gamma.len(), LEVELS);
+    let drop = 16 - bits;
+    for (row, pair) in gamma.chunks_exact_mut(128).zip(SRGB_INVERSE.windows(2)) {
+        // Upstream truncates each knot BEFORE interpolating.
+        let a = pair[0] >> drop;
+        let slope = (pair[1] >> drop) - a;
+        for (i, value) in row.iter_mut().enumerate() {
+            *value = (a + ((slope * i as i32 + 64) >> 7)) as u16;
+        }
+    }
+}
+
 include!("knots.rs");
 
 // The 10- and 12-bit domains are exact subsets of the 14-bit domain.
 // Scaling the knot fraction and the rounding bias by the same power of
 // two preserves every interpolation result. One 32 KiB table serves all
 // three precisions without any per-image initialization.
-static FORWARD: [u16; 16384] = {
-    let mut forward = [0; 16384];
+// The final guard word lets an AVX2 gather read a pair of u16s at
+// index 16383. Only the low word of the pair is ever selected.
+pub(crate) static FORWARD: [u16; 16385] = {
+    let mut forward = [0; 16385];
     let mut code = 0;
-    while code < forward.len() {
+    while code < 16384 {
         let i = code >> 4;
         let a = SRGB_FORWARD[i];
         let slope = SRGB_FORWARD[i + 1] - a;
@@ -141,30 +148,30 @@ pub(crate) const fn srgb_linear(code: usize, bits: u8) -> i32 {
     FORWARD[(code << (14 - bits)) & 16383] as i32
 }
 
-// Thumbnails avoid allocating and filling the 128 KiB inverse table.
-// Each segment stores the rounded Q7 intercept (14 + 7 bits) and the
-// slope in one word. Truncate both knots before taking their difference.
-const fn segments(bits: u8) -> [u32; 512] {
+// Two signed 16-bit factors for the upstream Q7 interpolation. The
+// slope and the odd intercept both fit even at 14-bit working precision.
+// Truncate the two knots before differencing, as required by SharpYUV.
+const fn segments(bits: u8) -> [i32; 512] {
     let mut table = [0; 512];
     let mut i = 0;
     while i < table.len() {
-        let a = (SRGB_INVERSE[i] >> (16 - bits)) as u32;
-        let b = (SRGB_INVERSE[i + 1] >> (16 - bits)) as u32;
-        assert!(b - a < 1 << 11);
-        table[i] = ((b - a) << 21) | ((a << 7) + 64);
+        let a = SRGB_INVERSE[i] >> (16 - bits);
+        let b = SRGB_INVERSE[i + 1] >> (16 - bits);
+        assert!(b >= a && b - a <= i16::MAX as i32 && 2 * a < i16::MAX as i32);
+        table[i] = ((2 * a + 1) << 16) | (b - a);
         i += 1;
     }
     table
 }
 
-static SEGMENTS: [[u32; 512]; 3] = [segments(10), segments(12), segments(14)];
+pub(crate) static SEGMENTS: [[i32; 512]; 3] = [segments(10), segments(12), segments(14)];
 
 #[inline(always)]
 pub(crate) fn srgb_gamma(code: u16, bits: u8) -> u16 {
     let segment = SEGMENTS[((bits - 10) / 2) as usize][usize::from(code >> 7)];
-    let base = segment & ((1 << 21) - 1);
-    let slope = segment >> 21;
-    ((base + slope * u32::from(code & 127)) >> 7) as u16
+    let base = (segment >> 16) * 64;
+    let slope = segment & 65535;
+    ((base + slope * i32::from(code & 127)) >> 7) as u16
 }
 
 // The C implementation narrows each intermediate power from double to

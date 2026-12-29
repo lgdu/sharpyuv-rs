@@ -5,6 +5,8 @@ use std::arch::x86::*;
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::*;
 
+pub(super) mod measure;
+
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn filter<const SSE: bool>(
     cur: &[i16],
@@ -20,6 +22,42 @@ pub(super) unsafe fn filter<const SSE: bool>(
     // SAFETY: the caller verified the CPU feature (unsafe intrinsic on Rust 1.85).
     #[allow(unused_unsafe)]
     let round = unsafe { _mm256_set1_epi32(8) };
+    if max == 1023 {
+        while i + 16 < cur.len() {
+            // SAFETY: the last overlapping chroma load ends at i+16,
+            // and both luma slices contain the next 32 samples.
+            unsafe {
+                let vert = |j: usize| {
+                    let a = _mm256_loadu_si256(cur.as_ptr().add(j).cast());
+                    let b = _mm256_loadu_si256(adj.as_ptr().add(j).cast());
+                    _mm256_add_epi16(b, _mm256_add_epi16(a, _mm256_slli_epi16::<1>(a)))
+                };
+                let a = vert(i);
+                let b = vert(i + 1);
+                // The bounds and half-sum identity are documented on
+                // Kernels::interpolate. AND plus arithmetic-shifted XOR
+                // computes the signed floor average without overflow.
+                let mid = _mm256_add_epi16(
+                    _mm256_and_si256(a, b),
+                    _mm256_srai_epi16::<1>(_mm256_xor_si256(a, b)),
+                );
+                // mulhrs with 4096 performs the rounded division by 8.
+                let l = _mm256_mulhrs_epi16(_mm256_adds_epi16(a, mid), _mm256_set1_epi16(4096));
+                let r = _mm256_mulhrs_epi16(_mm256_adds_epi16(b, mid), _mm256_set1_epi16(4096));
+                let x = _mm256_unpacklo_epi16(l, r);
+                let z = _mm256_unpackhi_epi16(l, r);
+                let mut store = |at: usize, delta| {
+                    let y = _mm256_loadu_si256(gray.as_ptr().add(at).cast());
+                    let v = _mm256_add_epi16(y, delta);
+                    let raw = _mm256_min_epi16(_mm256_max_epi16(_mm256_setzero_si256(), v), limit);
+                    _mm256_storeu_si256(out.as_mut_ptr().add(at).cast(), raw);
+                };
+                store(2 * i, _mm256_permute2x128_si256::<0x20>(x, z));
+                store(2 * i + 16, _mm256_permute2x128_si256::<0x31>(x, z));
+            }
+            i += 16;
+        }
+    }
     while i + 8 < cur.len() {
         // SAFETY: i+8 is a readable neighbour in both rows. The caller
         // provides 2*(cur.len()-1) Y samples and the same number of outputs.

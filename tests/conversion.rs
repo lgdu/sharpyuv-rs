@@ -361,3 +361,61 @@ fn saturated_interpolation_follows_the_chosen_reference() {
         }
     }
 }
+
+#[test]
+fn range_checks_cover_packed_tails_and_ignore_gap_samples() {
+    let (w, h) = (35, 3);
+    for bits in [10, 12] {
+        let max = (1u16 << bits) - 1;
+        let packed = vec![max; w * h * 3];
+        let render = |rgb: Rgb<'_, u16>| {
+            let mut y = vec![0x5au8; w * h];
+            let mut u = vec![0x5au8; w.div_ceil(2) * h.div_ceil(2)];
+            let mut v = u.clone();
+            let res = convert(
+                rgb,
+                Yuv420::planar(&mut y, &mut u, &mut v, w, 8),
+                Options::default(),
+            );
+            if res.is_err() {
+                assert!(y.iter().chain(&u).chain(&v).all(|&x| x == 0x5a));
+            }
+            res.map(|_| (y, u, v))
+        };
+        let reference = render(Rgb::packed(&packed, w, h, bits).unwrap()).unwrap();
+        for at in [
+            0,
+            3 * w - 1,
+            3 * w,
+            packed.len() - 3,
+            packed.len() - 2,
+            packed.len() - 1,
+        ] {
+            let mut bad = packed.clone();
+            bad[at] = max + 1;
+            assert_eq!(
+                render(Rgb::packed(&bad, w, h, bits).unwrap()),
+                Err(Error::SampleRange)
+            );
+        }
+        let mut padded = Vec::new();
+        for _ in 0..w * h {
+            padded.extend([max, max, max, u16::MAX]);
+        }
+        let rgba = Rgb {
+            channels: [&padded, &padded[1..], &padded[2..]],
+            width: w,
+            height: h,
+            depth: bits,
+            step: 4,
+            stride: w * 4,
+        };
+        assert_eq!(render(rgba).unwrap(), reference);
+        let n = packed.len();
+        let limited = Rgb {
+            channels: [&packed[..n - 2], &packed[1..n - 1], &packed[2..]],
+            ..Rgb::packed(&packed, w, h, bits).unwrap()
+        };
+        assert_eq!(render(limited).unwrap(), reference);
+    }
+}

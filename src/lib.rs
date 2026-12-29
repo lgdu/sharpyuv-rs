@@ -124,6 +124,21 @@ impl<'a, T> Rgb<'a, T> {
         }
     }
 
+    // A strided view may stop just after its own final component.
+    // Test both channel offsets and the complete length before treating
+    // the first slice as a single packed RGB row. Layout is checked first.
+    #[inline]
+    fn packed_row(&self, offset: usize) -> Option<&'a [T]> {
+        let [r, g, b] = self.channels;
+        if self.step != 3
+            || r.as_ptr().wrapping_add(1) != g.as_ptr()
+            || r.as_ptr().wrapping_add(2) != b.as_ptr()
+        {
+            return None;
+        }
+        r[offset..].get(..3 * self.width)
+    }
+
     fn check_layout(&self) -> Result<(), Error> {
         let (w, h) = (self.width, self.height);
         if w == 0
@@ -287,13 +302,26 @@ pub fn convert<I: Sample, O: Sample>(
     };
     let matrix = opts.matrix.scaled(src.depth, dst.depth)?;
     if matches!(src.depth, 10 | 12) {
-        for plane in src.channels {
-            for row in 0..src.height {
-                let start = row * src.stride;
-                if (0..src.width).any(|x| plane[start + x * src.step].into() >= (1u16 << src.depth))
-                {
-                    return Err(Error::SampleRange);
-                }
+        let limit = 1u16 << src.depth;
+        // An OR reduction retains every out-of-range bit and vectorizes
+        // for packed RGB and planar rows. Do this before any output write.
+        let valid = |data: &[I]| data.iter().fold(0u16, |bits, &x| bits | x.into()) < limit;
+        for row in 0..src.height {
+            let start = row * src.stride;
+            let ok = if let Some(rgb) = src.packed_row(start) {
+                valid(rgb)
+            } else {
+                src.channels.iter().all(|plane| {
+                    let p = &plane[start..];
+                    if src.step == 1 {
+                        valid(&p[..src.width])
+                    } else {
+                        (0..src.width).all(|x| p[x * src.step].into() < limit)
+                    }
+                })
+            };
+            if !ok {
+                return Err(Error::SampleRange);
             }
         }
     }

@@ -8,6 +8,34 @@ pub(super) unsafe fn filter(cur: &[i16], adj: &[i16], gray: &[u16], out: &mut [u
     // SAFETY: the caller verified the CPU feature (unsafe intrinsic on Rust 1.85).
     #[allow(unused_unsafe)]
     let limit = unsafe { vdupq_n_s16(max as i16) };
+    // See Kernels::interpolate for the ten-bit bounds and rounding.
+    if max == 1023 {
+        while i + 8 < cur.len() {
+            // SAFETY: i+8 is available in each chroma slice. Two
+            // disjoint eight-sample stores cover 16 luma samples.
+            unsafe {
+                let vertical = |x: usize| {
+                    let a = vld1q_s16(cur.as_ptr().add(x));
+                    let b = vld1q_s16(adj.as_ptr().add(x));
+                    vmlaq_n_s16(b, a, 3)
+                };
+                let a = vertical(i);
+                let b = vertical(i + 1);
+                let mid = vhaddq_s16(a, b);
+                let p = vrshrq_n_s16::<3>(vqaddq_s16(a, mid));
+                let q = vrshrq_n_s16::<3>(vqaddq_s16(b, mid));
+                let pairs = vzipq_s16(p, q);
+                let mut store = |x: usize, delta| {
+                    let y = vreinterpretq_s16_u16(vld1q_u16(gray.as_ptr().add(x)));
+                    let clipped = vminq_s16(limit, vmaxq_s16(vdupq_n_s16(0), vaddq_s16(y, delta)));
+                    vst1q_u16(out.as_mut_ptr().add(x), vreinterpretq_u16_s16(clipped));
+                };
+                store(2 * i, pairs.0);
+                store(2 * i + 8, pairs.1);
+            }
+            i += 8;
+        }
+    }
     while i + 4 < cur.len() {
         // SAFETY: the last overlapping four-sample load ends at i+4.
         // Eight Y values and outputs fit in the corresponding pixel rows.

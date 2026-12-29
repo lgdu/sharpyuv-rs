@@ -13,7 +13,7 @@ use crate::{
     kernels::{Kernels, OutputRows, Projector},
     matrix::Scaled,
 };
-use std::mem::swap;
+use std::{mem::swap, sync::OnceLock};
 
 fn zeros<T: Default + Clone>(len: usize) -> Result<Vec<T>, Error> {
     let mut v = Vec::new();
@@ -43,8 +43,12 @@ impl Band {
 #[derive(Clone, Copy)]
 enum Mapping {
     Dense(&'static Tables),
-    Srgb8(&'static [u16; gamma::LEVELS]),
+    Srgb8(&'static [u8; gamma::LEVELS]),
+    Srgb10(&'static [u16; gamma::LEVELS / 4]),
+    SrgbHigh(&'static [u16; gamma::LEVELS]),
     Knots(u8),
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    Vector(crate::kernels::Measure),
 }
 
 /// All internal samples have either ten, twelve or fourteen significant bits.
@@ -63,6 +67,80 @@ struct Work {
 #[inline(always)]
 fn gray(r: i32, g: i32, b: i32) -> i32 {
     g + ((13933 * (r - g) + 4732 * (b - g) + 32768) >> 16)
+}
+
+// Build only the inverse domain actually used by the selected backend.
+// A concurrent cold call can finish first. Either immutable copy is exact.
+fn inverse<T: Copy + Default, const N: usize>(
+    cache: &'static OnceLock<Vec<T>>,
+    fill: impl FnOnce(&mut [T]),
+) -> Result<&'static [T; N], Error> {
+    let values = if let Some(values) = cache.get() {
+        values
+    } else {
+        let mut values = zeros(N)?;
+        fill(&mut values);
+        cache.get_or_init(|| values)
+    };
+    Ok(values.as_slice().try_into().unwrap())
+}
+
+// At ten working bits the exact sRGB inverse exceeds the linear
+// ramp by 0..=247. Store that difference in one byte per code. The
+// scalar and NEON loops recover each sample with a shifted add.
+fn srgb_bias() -> Result<&'static [u8; gamma::LEVELS], Error> {
+    static CACHE: OnceLock<Vec<u8>> = OnceLock::new();
+    inverse(&CACHE, |values| {
+        for (i, (row, &pair)) in values
+            .chunks_exact_mut(128)
+            .zip(&gamma::SEGMENTS[0])
+            .enumerate()
+        {
+            let base = (pair >> 16) * 64;
+            let slope = pair & 65535;
+            for (x, dst) in row.iter_mut().enumerate() {
+                let sample = (base + x as i32 * slope) >> 7;
+                let ramp = 2 * i + (x >> 6);
+                let diff = sample - ramp as i32;
+                debug_assert!((0..=255).contains(&diff));
+                *dst = diff as u8;
+            }
+        }
+    })
+}
+
+// At twelve working bits a segment rises by at most 36 over 128
+// positions. Each aligned group of four therefore contains only A
+// followed by zero to three copies of A+1. If k values are A+1, the
+// sum is 4*A+k. Adding the in-group position and shifting right by
+// two reproduces the entire group. Fold the group origin into the
+// stored sum so the hot path can add the input code directly.
+fn srgb_steps() -> Result<&'static [u16; gamma::LEVELS / 4], Error> {
+    static CACHE: OnceLock<Vec<u16>> = OnceLock::new();
+    inverse(&CACHE, |values| {
+        for (i, (row, &pair)) in values
+            .chunks_exact_mut(32)
+            .zip(&gamma::SEGMENTS[1])
+            .enumerate()
+        {
+            let base = (pair >> 16) * 64;
+            let slope = pair & 65535;
+            debug_assert!(slope * 3 < 128);
+            for (j, dst) in row.iter_mut().enumerate() {
+                let first = base + (4 * j) as i32 * slope;
+                let value = |x| ((first + x * slope) >> 7) as u16;
+                let sum = value(0) + value(1) + value(2) + value(3);
+                *dst = sum.wrapping_sub((128 * i + 4 * j) as u16);
+            }
+        }
+    })
+}
+
+// Fourteen working bits need the full inverse resolution. Reuse
+// the common forward table without a second heap-allocated copy.
+fn srgb_high() -> Result<&'static [u16; gamma::LEVELS], Error> {
+    static CACHE: OnceLock<Vec<u16>> = OnceLock::new();
+    inverse(&CACHE, |values| gamma::fill_srgb(14, values))
 }
 
 // One load supplies both the linear value (low word) and its contribution
@@ -92,7 +170,8 @@ fn measure_srgb8(rgb: &[u16], y: &mut [u16], uv: &mut [i16], gamma: impl Fn(u16)
         // 65536, so the rounded dot product fits in the high word.
         |r, g, b| gamma(((r + g + b) >> 48) as u16),
         |[a, b, c, d]| {
-            let sum = a as u32 + b as u32 + c as u32 + d as u32;
+            // Only the low word is needed. Its sum is at most 4*65535.
+            let sum = a.wrapping_add(b).wrapping_add(c).wrapping_add(d) as u32;
             gamma(((sum + 2) >> 2) as u16) as i32
         },
     )
@@ -101,7 +180,25 @@ fn measure_srgb8(rgb: &[u16], y: &mut [u16], uv: &mut [i16], gamma: impl Fn(u16)
 // Decode each sample once for both the linear luma and the 2x2 mean.
 fn measure(rgb: &[u16], y: &mut [u16], uv: &mut [i16], tables: Mapping) {
     match tables {
-        Mapping::Srgb8(gamma) => measure_srgb8(rgb, y, uv, |v| gamma[usize::from(v)]),
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        Mapping::Vector(v) => v.run(rgb, y, uv),
+        Mapping::Srgb8(bias) => {
+            measure_srgb8(rgb, y, uv, |v| u16::from(bias[usize::from(v)]) + (v >> 6))
+        }
+        Mapping::Srgb10(steps) => measure_u16(
+            rgb,
+            y,
+            uv,
+            |v| gamma::srgb_linear(usize::from(v & 4095), 12) as u32,
+            |v| steps[usize::from(v >> 2)].wrapping_add(v) >> 2,
+        ),
+        Mapping::SrgbHigh(inverse) => measure_u16(
+            rgb,
+            y,
+            uv,
+            |v| gamma::srgb_linear(usize::from(v & 16383), 14) as u32,
+            |v| inverse[usize::from(v)],
+        ),
         Mapping::Dense(t) if t.gamma.len() == gamma::LEVELS => {
             let inverse = t.gamma.as_slice().try_into().unwrap();
             match t.linear.len() {
@@ -119,19 +216,19 @@ fn measure(rgb: &[u16], y: &mut [u16], uv: &mut [i16], tables: Mapping) {
             |v| t.gamma[v as usize],
         ),
         Mapping::Knots(10) => measure_srgb8(rgb, y, uv, |v| gamma::srgb_gamma(v, 10)),
-        Mapping::Knots(12) => measure_with(
+        Mapping::Knots(12) => measure_u16(
             rgb,
             y,
             uv,
-            |v| gamma::srgb_linear(v as usize, 12),
-            |v| gamma::srgb_gamma(v as u16, 12),
+            |v| gamma::srgb_linear(usize::from(v & 4095), 12) as u32,
+            |v| gamma::srgb_gamma(v, 12),
         ),
-        Mapping::Knots(14) => measure_with(
+        Mapping::Knots(14) => measure_u16(
             rgb,
             y,
             uv,
-            |v| gamma::srgb_linear(v as usize, 14),
-            |v| gamma::srgb_gamma(v as u16, 14),
+            |v| gamma::srgb_linear(usize::from(v & 16383), 14) as u32,
+            |v| gamma::srgb_gamma(v, 14),
         ),
         Mapping::Knots(_) => unreachable!("unsupported working precision"),
     }
@@ -148,13 +245,34 @@ fn measure_dense<const N: usize>(
     gamma: &[u16; gamma::LEVELS],
 ) {
     let linear: &[i32; N] = linear.try_into().unwrap();
-    measure_with(
+    measure_u16(
         rgb,
         y,
         uv,
-        |v| linear[v as usize & (N - 1)],
-        |v| gamma[v as u16 as usize],
+        |v| linear[v as usize & (N - 1)] as u32,
+        |v| gamma[usize::from(v)],
     );
+}
+
+// The fixed-point luma sum is at most 65535*65536+32768. With the
+// ordinary u16 linear domain the direct unsigned expression lets
+// AArch64 use multiply-adds. Wider transfer domains keep gray().
+#[inline(always)]
+fn measure_u16(
+    rgb: &[u16],
+    y: &mut [u16],
+    uv: &mut [i16],
+    linear: impl Fn(u16) -> u32,
+    gamma: impl Fn(u16) -> u16,
+) {
+    measure_blocks(
+        rgb,
+        y,
+        uv,
+        |_, v| linear(v),
+        |r, g, b| gamma(((13933 * r + 46871 * g + 4732 * b + 32768) >> 16) as u16),
+        |[a, b, c, d]| gamma(((a + b + c + d + 2) >> 2) as u16) as i32,
+    )
 }
 
 #[inline(always)]
@@ -184,8 +302,8 @@ fn measure_blocks<T: Copy>(
     luma: impl Fn(T, T, T) -> u16,
     mean: impl Fn([T; 4]) -> i32,
 ) {
-    let w = y.len() / 2;
-    let half = w / 2;
+    let half = y.len() / 4;
+    let w = 2 * half;
     let (top, bottom) = rgb.split_at(3 * w);
     let (tr, top) = top.split_at(w);
     let (tg, tb) = top.split_at(w);
@@ -199,24 +317,21 @@ fn measure_blocks<T: Copy>(
     let b_uv = &mut b_uv[..half];
     for i in 0..half {
         let x = i * 2;
-        let block = |channel, a: &[u16], b: &[u16]| {
-            [
-                decode(channel, a[x]),
-                decode(channel, a[x + 1]),
-                decode(channel, b[x]),
-                decode(channel, b[x + 1]),
-            ]
+        // Finish each luma sample as soon as its three lookups are
+        // ready. Keep the same values for the three 2x2 means.
+        let pixel = |r, g, b, dst: &mut u16| {
+            let rgb = [decode(0, r), decode(1, g), decode(2, b)];
+            *dst = luma(rgb[0], rgb[1], rgb[2]);
+            rgb
         };
-        let r = block(0, tr, br);
-        let g = block(1, tg, bg);
-        let b = block(2, tb, bb);
-        let luma = |j: usize| luma(r[j], g[j], b[j]);
-        top_y[x] = luma(0);
-        top_y[x + 1] = luma(1);
-        bottom_y[x] = luma(2);
-        bottom_y[x + 1] = luma(3);
-        let (r, g, b) = (mean(r), mean(g), mean(b));
-        let m = gray(r, g, b);
+        let a = pixel(tr[x], tg[x], tb[x], &mut top_y[x]);
+        let b = pixel(tr[x + 1], tg[x + 1], tb[x + 1], &mut top_y[x + 1]);
+        let c = pixel(br[x], bg[x], bb[x], &mut bottom_y[x]);
+        let d = pixel(br[x + 1], bg[x + 1], bb[x + 1], &mut bottom_y[x + 1]);
+        let average = |j: usize| mean([a[j], b[j], c[j], d[j]]);
+        let (r, g, b) = (average(0), average(1), average(2));
+        // Gamma-coded sample means have at most 14 significant bits.
+        let m = (13933 * r + 46871 * g + 4732 * b + 32768) >> 16;
         r_uv[i] = (r - m) as i16;
         g_uv[i] = (g - m) as i16;
         b_uv[i] = (b - m) as i16;
@@ -257,12 +372,49 @@ fn unpack<I: Sample>(dst: &mut [u16], src: &[I], step: usize, depth: u8) {
     }
 }
 
+// A contiguous 8-bit row can supply the expanded channels and the
+// starting gray values in one pass. A channel view need only contain
+// its last sample, so require that the red slice covers all RGB bytes.
+#[inline]
+fn unpack_rgb8<I: Sample>(
+    src: Rgb<'_, I>,
+    offset: usize,
+    dst: &mut [u16],
+    gray: &mut [u16],
+) -> bool {
+    if src.depth != 8 || src.width != gray.len() {
+        return false;
+    }
+    let Some(data) = src.packed_row(offset) else {
+        return false;
+    };
+    let (r, gb) = dst.split_at_mut(src.width);
+    let (g, b) = gb.split_at_mut(src.width);
+    let b = &mut b[..src.width];
+    for (i, pixel) in data.chunks_exact(3).enumerate() {
+        let x = pixel[0].into();
+        let y = pixel[1].into();
+        let z = pixel[2].into();
+        r[i] = x << 2;
+        g[i] = y << 2;
+        b[i] = z << 2;
+        // Moving the two-bit input expansion into the Q16 shift is exact.
+        gray[i] = ((13933 * u32::from(x) + 46871 * u32::from(y) + 4732 * u32::from(z) + 8192) >> 14)
+            as u16;
+    }
+    true
+}
+
 impl Work {
     fn import<I: Sample>(&mut self, src: Rgb<'_, I>, row: usize, band: &mut Band) {
         let w = self.w;
         for dy in 0..2 {
             let offset = (row * 2 + dy).min(src.height - 1) * src.stride;
             let dst = &mut self.rgb[dy * 3 * w..][..3 * w];
+            let y = &mut band.y[dy * w..][..w];
+            if unpack_rgb8(src, offset, dst, y) {
+                continue;
+            }
             for (channel, plane) in src.channels.iter().zip(dst.chunks_exact_mut(w)) {
                 unpack(
                     &mut plane[..src.width],
@@ -276,7 +428,6 @@ impl Work {
             }
             let (r, gb) = dst.split_at(w);
             let (g, b) = gb.split_at(w);
-            let y = &mut band.y[dy * w..][..w];
             for i in 0..w {
                 y[i] = gray(r[i] as i32, g[i] as i32, b[i] as i32) as u16;
             }
@@ -417,6 +568,10 @@ impl Pipeline {
                 max: match tables {
                     Mapping::Dense(t) => t.linear.len() as i32 - 1,
                     Mapping::Srgb8(_) => 1023,
+                    Mapping::Srgb10(_) => 4095,
+                    Mapping::SrgbHigh(_) => 16383,
+                    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+                    Mapping::Vector(v) => v.max(),
                     Mapping::Knots(bits) => (1 << bits) - 1,
                 },
                 kernels: Kernels::new(backend, arithmetic),
@@ -564,6 +719,41 @@ fn sample<I: Sample>(
     ))
 }
 
+fn mapping(
+    transfer: Transfer,
+    bits: u8,
+    backend: Backend,
+    width: usize,
+    area: usize,
+) -> Result<Mapping, Error> {
+    let dense = if transfer == Transfer::Srgb {
+        None
+    } else {
+        Some(gamma::tables(transfer, bits)?)
+    };
+    // Prediction windows are at least 16 columns wide for such inputs.
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if width >= 16 {
+        if let Some(v) = crate::kernels::Measure::new(backend, bits, dense) {
+            return Ok(Mapping::Vector(v));
+        }
+    }
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    let _ = (backend, width);
+    if let Some(t) = dense {
+        return Ok(Mapping::Dense(t));
+    }
+    if area < 16 * 1024 {
+        return Ok(Mapping::Knots(bits));
+    }
+    match bits {
+        10 => Ok(Mapping::Srgb8(srgb_bias()?)),
+        12 => Ok(Mapping::Srgb10(srgb_steps()?)),
+        14 => Ok(Mapping::SrgbHigh(srgb_high()?)),
+        _ => unreachable!("unsupported working precision"),
+    }
+}
+
 pub(crate) fn run<I: Sample, O: Sample>(
     src: Rgb<'_, I>,
     mut dst: Yuv420<'_, O>,
@@ -575,19 +765,13 @@ pub(crate) fn run<I: Sample, O: Sample>(
     let w = src.width.next_multiple_of(2);
     let rows = src.height.div_ceil(2);
     let bits = (src.depth + 2).min(14);
-    let tables = if transfer == Transfer::Srgb && src.width.saturating_mul(src.height) < 16 * 1024 {
-        Mapping::Knots(bits)
-    } else if transfer == Transfer::Srgb && bits == 10 {
-        Mapping::Srgb8(
-            gamma::tables(transfer, bits)?
-                .gamma
-                .as_slice()
-                .try_into()
-                .unwrap(),
-        )
-    } else {
-        Mapping::Dense(gamma::tables(transfer, bits)?)
-    };
+    let tables = mapping(
+        transfer,
+        bits,
+        backend,
+        w,
+        src.width.saturating_mul(src.height),
+    )?;
     let mut rounds = predict(src, tables, backend, arithmetic)?;
     let mut pipeline = Pipeline::new(w, tables, backend, arithmetic)?;
     let projector = Projector::new(backend);
@@ -697,9 +881,75 @@ mod tests {
             let reference = convert(Mapping::Knots(bits));
             let t = gamma::tables(Transfer::Srgb, bits).unwrap();
             assert_eq!(convert(Mapping::Dense(t)), reference);
+            for backend in [Backend::Scalar, Backend::detect()] {
+                let path = mapping(Transfer::Srgb, bits, backend, w, 65536).unwrap();
+                assert_eq!(convert(path), reference);
+            }
+            if bits == 12 {
+                let steps = srgb_steps().unwrap();
+                for (i, &v) in t.gamma.iter().enumerate() {
+                    assert_eq!(steps[i / 4].wrapping_add(i as u16) >> 2, v, "code {i}");
+                }
+            }
             if bits == 10 {
-                let gamma = t.gamma.as_slice().try_into().unwrap();
-                assert_eq!(convert(Mapping::Srgb8(gamma)), reference);
+                let bias = srgb_bias().unwrap();
+                assert_eq!(convert(Mapping::Srgb8(bias)), reference);
+                for (v, &b) in bias.iter().enumerate() {
+                    assert_eq!((v >> 6) as u16 + u16::from(b), t.gamma[v]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn measured_planes_match_for_overlapping_tails_and_unaligned_slices() {
+        let mut seed = 0xc455_2211u32;
+        for bits in [10, 12, 14] {
+            for transfer in [
+                Transfer::Srgb,
+                Transfer::Bt709,
+                Transfer::Pq,
+                Transfer::Hlg,
+                Transfer::Linear,
+                Transfer::Smpte428,
+            ] {
+                let dense = Mapping::Dense(gamma::tables(transfer, bits).unwrap());
+                for w in (2..=68).step_by(2) {
+                    let rgb: Vec<_> = (0..6 * w + 1)
+                        .map(|i| {
+                            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                            match i % 9 {
+                                0 => 0,
+                                1 | 2 => (1u16 << bits) - 1,
+                                _ => (seed >> (32 - bits)) as u16,
+                            }
+                        })
+                        .collect();
+                    let map = |m| {
+                        let mut y = vec![u16::MAX; 2 * w + 2];
+                        let mut uv = vec![i16::MIN; 3 * w / 2 + 2];
+                        measure(
+                            &rgb[1..],
+                            &mut y[1..1 + 2 * w],
+                            &mut uv[1..1 + 3 * w / 2],
+                            m,
+                        );
+                        assert_eq!((y[0], y[2 * w + 1]), (u16::MAX, u16::MAX));
+                        assert_eq!((uv[0], uv[3 * w / 2 + 1]), (i16::MIN, i16::MIN));
+                        (y, uv)
+                    };
+                    let reference = map(dense);
+                    for backend in [Backend::Scalar, Backend::detect()] {
+                        for area in [16383, 16384] {
+                            let candidate = mapping(transfer, bits, backend, w, area).unwrap();
+                            assert_eq!(
+                                map(candidate),
+                                reference,
+                                "{w}, {bits}, {transfer:?}, {backend:?}, {area}"
+                            );
+                        }
+                    }
+                }
             }
         }
     }

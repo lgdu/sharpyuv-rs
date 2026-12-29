@@ -5,6 +5,8 @@ use crate::{Backend, Sample, matrix::Scaled};
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod avx2;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+pub(crate) use avx2::measure::Measure;
 #[cfg(target_arch = "aarch64")]
 mod neon;
 
@@ -96,6 +98,12 @@ impl Kernels {
         }
     }
 
+    // At 8-bit input, a chroma residual is bounded by 1024. After
+    // three updates the current band is bounded by 7*1024 and its
+    // already updated neighbor by 9*1024. Thus 3*cur+adj fits in i16.
+    // floor((3*a+b+8)/16) = floor((a+floor((a+b)/2)+4)/8).
+    // Saturating the latter sum can only affect deltas outside +/-4095,
+    // already guaranteed to clip when added to a 10-bit gray sample.
     pub fn interpolate(&self, cur: &[i16], adj: &[i16], gray: &[u16], out: &mut [u16], max: i32) {
         let last = cur.len() - 1;
         assert_eq!(cur.len(), adj.len());
@@ -173,5 +181,47 @@ fn luma_scalar(best: &mut [u16], target: &[u16], computed: &[u16], max: i32) -> 
 fn chroma_scalar(best: &mut [i16], target: &[i16], computed: &[i16]) {
     for ((dst, &t), &c) in best.iter_mut().zip(target).zip(computed) {
         *dst = dst.wrapping_add(t).wrapping_sub(c);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ten_bit_interpolation_matches_wide_at_stage_limits() {
+        let native = Kernels::new(Backend::detect(), crate::Arithmetic::Native);
+        let wide = Kernels::new(Backend::Scalar, crate::Arithmetic::Wide);
+        let mut seed = 0x17ba_39b2u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed
+        };
+        for len in 1..=73 {
+            for phase in 0..24 {
+                let mut values = |bound: i32| -> Vec<i16> {
+                    (0..len)
+                        .map(|i| {
+                            (match (phase + i) % 8 {
+                                0 => bound,
+                                1 => -bound,
+                                2 => -1,
+                                3 => 0,
+                                4 => 1,
+                                _ => (next() % (2 * bound + 1) as u32) as i32 - bound,
+                            }) as i16
+                        })
+                        .collect()
+                };
+                let cur = values(7 * 1024);
+                let adj = values(9 * 1024);
+                let gray: Vec<u16> = (0..2 * len).map(|_| (next() >> 22) as u16).collect();
+                let mut a = vec![0x7777; gray.len() + 2];
+                let mut b = a.clone();
+                wide.interpolate(&cur, &adj, &gray, &mut a[1..1 + 2 * len], 1023);
+                native.interpolate(&cur, &adj, &gray, &mut b[1..1 + 2 * len], 1023);
+                assert_eq!(a, b, "len {len}, phase {phase}");
+            }
+        }
     }
 }
