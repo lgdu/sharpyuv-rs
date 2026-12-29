@@ -1,0 +1,57 @@
+# sharpyuv-rs
+
+Sharp RGB to YUV 4:2:0 conversion in pure Rust. Keep colored text, fine lines and edges crisp when the decoder uses bilinear chroma upsampling.
+
+[中文](README.zh-CN.md) · [Benchmarks](docs/results/README.md) · [C interface](docs/c-api.md) · [Validation](docs/validation.md)
+
+- Zero external Rust dependencies. No C compiler or system SharpYUV library needed by the Rust crate.
+- Automatic AVX2 on x86-64 and NEON on AArch64, with a portable scalar path.
+- 8/10/12/16-bit RGB to 8/10/12-bit YUV. Supports odd sizes, RGB/BGR, RGBA and separate planes.
+- Width-bounded conversion scratch space. At 8,000 pixels wide the main row buffers use 824,000 bytes.
+
+## Measured on Linux
+
+One logical CPU, compared with the SIMD-enabled [SharpYUV 0.4.2](https://github.com/webmproject/libwebp/tree/v1.6.0/sharpyuv) in libwebp 1.6.0.
+
+| Public photos · 26 inputs | Speedup | Less time | Lower peak RSS |
+|---|---:|---:|---:|
+| x86-64 · AVX2 | 2.78× | 64.0% | 41.6% |
+| ARM64 · NEON | 2.83× | 64.6% | 38.9% |
+
+Two WebP Gallery images and all 24 Kodak photos, weighted equally by geometric mean. Peak RSS includes the input and output. The [full 40-input report](docs/results/README.md) also covers thumbnails, high bit depths, 48 MP synthetic data, PQ and HLG. Those numbers describe standalone conversion.
+
+On both platforms, Rust scalar and SIMD matched every Y, U and V sample in 5,632 test images for each corresponding native and scalar C build. [Why the reference build matters](docs/validation.md#why-the-reference-platform-matters).
+
+## Get started
+
+Use Rust 1.85 or newer. With this checkout next to your project, add the following dependency.
+
+```toml
+[dependencies]
+sharpyuv = { package = "sharpyuv-rs", path = "../sharpyuv-rs" }
+```
+
+```rust
+use sharpyuv::{convert, Options, Rgb, Yuv420};
+
+fn main() -> Result<(), sharpyuv::Error> {
+    let rgb = [255u8, 0, 0,  0, 255, 0,  0, 0, 255,  255, 255, 255];
+    let mut y = [0u8; 4];
+    let (mut u, mut v) = ([0u8; 1], [0u8; 1]);
+    let stats = convert(
+        Rgb::packed(&rgb, 2, 2, 8)?,
+        Yuv420::planar(&mut y, &mut u, &mut v, 2, 8),
+        Options::default(),
+    )?;
+    println!("{:?}  Y={y:?} U={u:?} V={v:?}", stats.backend);
+    Ok(())
+}
+```
+
+The default is the WebP 8-bit matrix with sRGB transfer. For HDR, choose the transfer and build a matrix for the output bit depth. Rust strides count samples. Chroma planes have dimensions `width.div_ceil(2) × height.div_ceil(2)`. Alpha is ignored.
+
+Run `cargo test --locked` for offline tests or `bash tools/verify.sh` for differential testing on Linux.
+
+## License
+
+[BSD-3-Clause](LICENSE). Derived from work by the WebP contributors. See [NOTICE](NOTICE) and [PATENTS](PATENTS).

@@ -1,0 +1,57 @@
+name: Verify SharpYUV
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      measure:
+        description: Download the gallery and Kodak images and benchmark all 40 inputs
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --locked --all-targets -- -D warnings
+          python3 tools/report.py --check
+  reference:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            simd: Avx2
+          - os: ubuntu-24.04-arm
+            simd: Neon
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      RUSTUP_TOOLCHAIN: '1.85.0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install the minimum Rust toolchain
+        run: rustup toolchain install 1.85.0 --profile minimal
+      - name: Check both C references, each plane, and both C library formats
+        run: |
+          bash tools/verify.sh
+          test "$(target/oracle backend)" = "${{ matrix.simd }}"
+          bash tools/sdk.sh
+      - name: Benchmark separate processes on one logical CPU
+        if: github.event_name == 'workflow_dispatch' && inputs.measure
+        run: bash tools/measure.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: checks-${{ matrix.simd }}
+          path: target/report/*.csv
+          if-no-files-found: error

@@ -1,0 +1,55 @@
+# sharpyuv-rs
+
+用纯 Rust 将 RGB 转成 YUV 4:2:0。针对解码时使用双线性色度上采样的图像，减少彩色文字、细线和边缘的色度损失。
+
+[English](README.md) · [完整基准](docs/results/README.md) · [C 接口](docs/c-api.md) · [验证方法](docs/validation.md)
+
+- Rust 库没有外部依赖，构建时无需安装 C 版 SharpYUV。
+- x86-64 自动启用 AVX2，ARM64 自动启用 NEON，其他平台使用标量路径。
+- 支持 8、10、12、16 位 RGB 输入及 8、10、12 位 YUV 输出，支持奇数尺寸、交错通道和独立平面。
+- 主要工作内存随宽度增长。图像宽 8,000 像素时，行缓冲区共占 824,000 字节。
+
+## 实测表现
+
+以 libwebp 1.6.0 自带的 SharpYUV 0.4.2 为基线，原版开启 SIMD。两台 Linux 主机各用一个逻辑核。
+
+| 26 张公开照片 | 加速比 | 耗时下降 | 进程峰值内存下降 |
+|---|---:|---:|---:|
+| x86-64 · AVX2 | 2.78× | 64.0% | 41.6% |
+| ARM64 · NEON | 2.83× | 64.6% | 38.9% |
+
+两张 Google WebP 图库照片和完整 Kodak 24 张照片按单图比值取几何平均。内存包含输入和输出。[40 组完整结果](docs/results/README.md)还覆盖缩略图、高位深、4800 万像素合成图、PQ 和 HLG。以上数据只衡量颜色转换。
+
+每个平台都用 5,632 组图像对照原版的 SIMD 和标量构建。Rust 两条路径与相应基线的 Y、U、V 样本逐个一致。原版在不同架构上的部分高位深和 HDR 舍入行为有差异，详见[验证说明](docs/validation.md#why-the-reference-platform-matters)。
+
+## 快速使用
+
+需要 Rust 1.85 或以上版本。将本仓库和应用项目放到同一父目录下，在应用的 `Cargo.toml` 中添加依赖。
+
+```toml
+[dependencies]
+sharpyuv = { package = "sharpyuv-rs", path = "../sharpyuv-rs" }
+```
+
+```rust
+use sharpyuv::{convert, Options, Rgb, Yuv420};
+
+fn main() -> Result<(), sharpyuv::Error> {
+    let rgb = [255u8, 0, 0,  0, 255, 0,  0, 0, 255,  255, 255, 255];
+    let mut y = [0u8; 4];
+    let (mut u, mut v) = ([0u8; 1], [0u8; 1]);
+    let stats = convert(
+        Rgb::packed(&rgb, 2, 2, 8)?,
+        Yuv420::planar(&mut y, &mut u, &mut v, 2, 8),
+        Options::default(),
+    )?;
+    println!("{:?}  Y={y:?} U={u:?} V={v:?}", stats.backend);
+    Ok(())
+}
+```
+
+默认使用 WebP 8 位矩阵和 sRGB 传递函数。高位深输出可用 `Matrix::from_kr_kb` 按目标位深计算矩阵，再选择 `Transfer::Pq` 或 `Transfer::Hlg`。Rust 接口以样本数表示步长，色度平面宽高分别向上取半。RGBA 输入只读取 RGB 通道。
+
+运行 `cargo test --locked` 可执行离线测试。Linux 下运行 `bash tools/verify.sh` 可与原版对照，运行 `bash tools/measure.sh` 可复现基准。用 `python3 tools/compare.py > target/results.html` 可以把仓库附带的双平台记录生成离线交互报告。
+
+本项目采用 [BSD-3-Clause](LICENSE)，源自 WebP 项目的 SharpYUV。请保留 [NOTICE](NOTICE) 和 [PATENTS](PATENTS)。

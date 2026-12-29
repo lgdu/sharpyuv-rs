@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SharpYUV · 双平台实测</title>
+<style>
+:root{--ink:#172d3a;--muted:#516977;--blue:#2456b0;--green:#057563;--hair:#d6e0e4;--bg:#f3f6f6}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.62 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1160px;margin:auto;padding:36px 28px 64px}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(27px,4vw,43px);letter-spacing:-1.3px;line-height:1.2;margin:10px 0}
+h2{font-size:21px;letter-spacing:-.5px}h3{font-size:16px}p,small,summary{color:var(--muted)}
+.head{display:flex;align-items:center;justify-content:space-between;gap:20px;flex-wrap:wrap}
+.label{font:700 12px/1.6 ui-monospace,monospace;letter-spacing:1px;color:var(--green)}
+nav{display:flex;gap:7px;flex-wrap:wrap;margin:26px 0 14px}
+button,select{font:inherit;font-size:14px;border:1px solid var(--hair);background:white;color:var(--ink);padding:7px 13px;border-radius:9px;cursor:pointer}
+button[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:white}
+button:hover,select:hover{border-color:var(--blue)}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.card{background:white;border-radius:14px;border:1px solid var(--hair);padding:20px 23px;min-width:0}
+.metrics{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:12px}
+.num{display:block;font-size:clamp(20px,3.2vw,34px);font-weight:650;letter-spacing:-.9px;line-height:1.3}
+.b{color:var(--blue)}.g{color:var(--green)}.bad{color:#a04123}
+.meter{margin-top:10px;border-radius:3px;background:#ebeff3;height:7px;overflow:hidden}
+.meter i{display:block;height:100%;background:currentColor}
+.note{font-size:13px;margin:10px 2px 24px}
+.head select{max-width:100%}
+.details{margin:11px 0 23px}.details .card{padding:17px 21px}
+.barline{display:grid;grid-template-columns:72px auto 105px;align-items:center;gap:11px;font-size:13px;margin:3px 0}
+.barline .meter{margin:0;height:10px}.barline b{text-align:right;font-weight:550}
+.legend{display:flex;gap:18px;align-items:center;font-size:12px;color:var(--muted)}
+.sep{border-top:1px solid var(--hair);margin:10px 0}
+details{font-size:13px;margin-top:12px}summary{cursor:pointer}details p{margin:5px 0;overflow-wrap:anywhere}
+.tablebox{overflow:auto;max-height:600px;border-radius:12px;border:1px solid var(--hair);margin-top:10px}
+table{font-size:13px;text-align:right;background:white;white-space:nowrap;border-collapse:separate;border-spacing:0;width:100%}
+td,th{padding:9px 13px;border-bottom:1px solid #e8edf0}
+th{position:sticky;top:0;background:#e4eaed;z-index:1}td:first-child,th:first-child{text-align:left}
+tr.active td{background:#edf5fb}tbody tr:hover td{background:#f1f8f6}
+td button{border:0;background:transparent;padding:0;color:var(--blue);text-align:left;font-size:13px}
+footer{margin-top:23px;font-size:13px}footer p{margin-top:6px;max-width:1000px}
+@media(max-width:760px){main{padding:22px 14px 42px}.grid{grid-template-columns:1fr;gap:10px}.card{padding:14px}.num{font-size:24px}.head{gap:10px}nav{margin-top:17px}nav button{font-size:13px;padding:6px 8px}}
+@media print{main{padding:0}.tablebox{max-height:none;overflow:visible}td,th{padding:3px;font-size:10px}body{background:white}.card{break-inside:avoid}}
+</style>
+<main>
+<header>
+<div class="label">SHARPYUV-RS &nbsp; / &nbsp; BENCHMARK</div>
+<h1>SharpYUV 双平台实测</h1>
+<p>原版 SharpYUV 0.4.2 与纯 Rust 实现 · 单核 RGB 转 YUV 4:2:0 · 两台原生 Linux 主机</p>
+</header>
+<nav id="filters" aria-label="选择样本组"></nav>
+<div id="cards" class="grid" aria-live="polite"></div>
+<p id="note" class="note"></p>
+<div class="head"><h2>逐图比较</h2><select id="choice" aria-label="选择样本"></select></div>
+<div id="detail" class="grid details"></div>
+<div class="head"><h2 id="heading">所有样本</h2>
+<select id="order" aria-label="排序方式"><option value="default">按样本顺序</option>
+<option value="x86_64-speedup">x86 加速比从低到高</option>
+<option value="aarch64-speedup">ARM 加速比从低到高</option>
+<option value="x86_64-saved_percent">x86 内存降幅从低到高</option>
+<option value="aarch64-saved_percent">ARM 内存降幅从低到高</option></select>
+</div>
+<div class="tablebox"><table>
+<thead><tr><th>样本</th><th>像素尺寸</th><th>位深</th><th class="b">x86 加速</th><th class="b">峰值下降</th><th class="g">ARM 加速</th><th class="g">峰值下降</th></tr></thead><tbody id="rows"></tbody>
+</table></div>
+<footer>
+<h3>如何阅读</h3>
+<p>每张图在每个实现中预热 2 次，再用独立进程测量 12 次。耗时取转换调用的中位数，计入首次建表和内部分配，排除文件读取和解码。峰值取 12 次进程 VmHWM 的最大值，包含输入和输出。负降幅表示占用增加。</p>
+<p>加速比为原版耗时除以 Rust 耗时。分组统计对每张图的比值取几何平均，耗时和内存降幅再由平均比值换算。蓝色和绿色分别代表 x86-64 和 ARM64。每组条形图都以该组最大值为满格。</p>
+<p>两端各 5,632 组图像通过对应平台的原版 SIMD 和原版标量对照。计时前还直接核对了 40 张图像的全部 Y、U、V 样本。PQ 和 HLG 跨平台的原版计算存在浮点舍入差异，两端 Rust 均与本机原版逐像素一致。</p>
+<p id="revision"></p>
+</footer>
+</main>
+<script>
+const [data,names,groups]=/*BENCH_DATA*/;
+const platforms=Object.keys(data);
+const labels={srgb:'sRGB 总览',photos:'公开照片',large:'大图与高位深',small:'缩略图',hdr:'PQ 与 HLG'};
+const titles={x86_64:'x86-64 · AVX2',aarch64:'ARM64 · NEON'};
+const $=id=>document.getElementById(id);
+const tint=a=>a==='x86_64'?'b':'g';
+const geo=a=>Math.exp(a.reduce((t,x)=>t+Math.log(x),0)/a.length);
+const pct=x=>(100*x).toFixed(1)+'%';
+const ratio=x=>x.toFixed(2)+'×';
+const row=(a,id)=>data[a].results[id];
+const meter=(color,p)=>'<div class="meter '+color+'"><i style="width:'+Math.max(0,Math.min(100,p*100))+'%"></i></div>';
+let mode='srgb',picked='gradient48MP';
+function cards(){
+  const list=groups[mode];
+  $('cards').innerHTML=platforms.map(a=>{
+    const lines=list.map(id=>row(a,id));
+    const speed=geo(lines.map(r=>r.original_ms/r.auto_ms));
+    const memory=1-geo(lines.map(r=>r.auto_kib/r.original_kib));
+    const faster=1-1/speed;
+    const simd=geo(lines.map(r=>r.scalar_ms/r.auto_ms));
+    const stat=(v,t,n)=>'<div><small>'+t+'</small><strong class="num '+(n<0?'bad':tint(a))+'">'+v+'</strong>'+meter(tint(a),n)+'</div>';
+    return '<section class="card"><div class="head"><h3>'+titles[a]+'</h3><small>原版 '+(a==='x86_64'?'SSE2':'NEON')+'</small></div><div class="metrics">'+
+      stat(ratio(speed),'转换加速比',faster)+stat(pct(faster),'耗时下降',faster)+stat(pct(memory),'峰值内存下降',memory)+
+      '</div><div class="sep"></div><small>相对 Rust 标量路径，SIMD 加速 '+ratio(simd)+'</small></section>';
+  }).join('');
+  $('note').textContent=labels[mode]+' · '+list.length+' 组 · '+({
+    hdr:'这两组是合成测试。传递函数查表省去了大量幂运算，收益不能直接套用到整套编解码流程。',
+    small:'小图的进程固定开销占比较高，峰值内存容易受到页面分配的影响。',
+    srgb:'26 张公开照片、8 张大尺寸或高位深合成图和 4 张缩略图。HDR 单独统计。',
+    large:'覆盖 8、10、12 和 16 位输入。1200 万和 4800 万像素输入为合成图。',
+    photos:'Google WebP 图库第 1、5 张及完整 Kodak 24 张，均按原始尺寸转换。'
+  })[mode];
+}
+function details(){
+  $('choice').value=picked;
+  $('detail').innerHTML=platforms.map(a=>{
+    const r=row(a,picked);
+    const section=(key,unit,scale,digits)=>{
+      const values=['original','scalar','auto'].map(k=>+r[k+'_'+key]/scale);
+      return values.map((v,i)=>'<div class="barline"><span>'+['原版 C','Rust 标量','Rust SIMD'][i]+'</span>'+
+        meter(i===2?tint(a):'',v/Math.max(...values))+'<b>'+v.toFixed(digits)+' '+unit+'</b></div>').join('');
+    };
+    const info=['original','scalar','auto'].map((m,i)=>'<p>'+['C','Rust 标量','Rust SIMD'][i]+' · '+r.trials[m].map(t=>t.toFixed(3)).join(' / ')+'</p>').join('');
+    return '<section class="card"><div class="head"><h3>'+titles[a]+'</h3><small>'+r.width+'×'+r.height+' · '+r.input+' → '+r.output+' 位</small></div><div class="sep"></div>'+
+      section('ms','ms',1,3)+'<div class="sep"></div>'+section('kib','MiB',1024,2)+
+      '<details><summary>查看 12 次耗时和输出校验</summary>'+info+'<p>同平台三路输出一致 · '+r.fnv64+'</p><p>'+r.iterations+' 轮迭代，整图扫描 '+r.passes+' 次</p></details></section>';
+  }).join('');
+}
+function table(){
+  const list=[...groups[mode]];
+  const [a,field]=$('order').value.split('-');
+  if(field)list.sort((x,y)=>row(a,x)[field]-row(a,y)[field]);
+  $('heading').textContent=labels[mode]+' · '+list.length+' 组';
+  $('rows').innerHTML=list.map(id=>{
+    const info=row('x86_64',id);
+    const metrics=platforms.map(arch=>{
+      const r=row(arch,id),x=+r.speedup,y=+r.saved_percent;
+      return '<td class="'+(x<1?'bad':tint(arch))+'">'+ratio(x)+'</td><td class="'+(y<0?'bad':tint(arch))+'">'+y.toFixed(1)+'%</td>';
+    }).join('');
+    return '<tr class="'+(id===picked?'active':'')+'"><td><button data-id="'+id+'">'+names[id]+'</button></td><td>'+info.width+'×'+info.height+'</td><td>'+info.input+'→'+info.output+'</td>'+metrics+'</tr>';
+  }).join('');
+}
+function show(next){
+  mode=next;
+  if(!groups[mode].includes(picked))picked=groups[mode][0];
+  $('filters').innerHTML=Object.keys(labels).map(k=>'<button data-mode="'+k+'" aria-pressed="'+(k===mode)+'">'+labels[k]+' · '+groups[k].length+'</button>').join('');
+  $('choice').innerHTML=groups[mode].map(id=>'<option value="'+id+'">'+names[id]+'</option>').join('');
+  cards();details();table();
+}
+$('choice').onchange=e=>{picked=e.target.value;details();table()};
+$('order').onchange=table;
+$('filters').onclick=e=>{if(e.target.dataset.mode)show(e.target.dataset.mode)};
+$('rows').onclick=e=>{if(e.target.dataset.id){picked=e.target.dataset.id;details();table();$('choice').scrollIntoView({block:'center'})}};
+$('revision').textContent='基准代码 '+data.x86_64.host.commit.slice(0,12)+' · Rust 1.85.0 · libwebp 1.6.0';
+show('srgb');
+</script>
+</html>

@@ -1,0 +1,77 @@
+# Correctness and measurement guide
+
+[Per-image measurements and raw data](results/README.md) · [C integration](c-api.md)
+
+The reference is [libwebp v1.6.0](https://github.com/webmproject/libwebp/tree/v1.6.0/sharpyuv),
+which contains SharpYUV 0.4.2. The library and the optional C interface are pure Rust.
+The separate validation executable links a local build of upstream C.
+
+## Reproduce on Linux
+
+Use Rust 1.85.0, a C compiler, CMake, GNU binutils, curl, Python 3.10 or later and a machine with AVX2 or AArch64 NEON.
+The public CI file uses GitHub-hosted runners only. Measurements are opt-in.
+Run from a clean checkout on an idle machine with at least 2 GiB free RAM.
+
+```sh
+export RUSTUP_TOOLCHAIN=1.85.0
+bash tools/verify.sh
+bash tools/measure.sh
+bash tools/sdk.sh
+```
+
+- [reference.sh](../tools/reference.sh) checks the official tarball's SHA-256, builds a Release static library with SIMD enabled and checks for SSE2 or NEON machine code.
+- [verify.sh](../tools/verify.sh) runs Rust tests, regenerates the sRGB knots and compares each plane with upstream. It also runs [extended.sh](../tools/extended.sh) with a second reference built with SIMD off.
+- [measure.sh](../tools/measure.sh) retrieves and verifies public fixtures. For a quick synthetic run after verification use `python3 tools/bench.py --only noise gradient`. Use `--output` to keep a partial run separate.
+- All generated inputs, binaries and CSV files stay below `target/` by default. Set `REF_DIR` to an absolute scratch directory to relocate the reference and images. The SDK is optional.
+- `python3 tools/report.py --check` audits the checked-in results without downloading anything. To rebuild the report from new runs, copy each platform's complete `target/report/*.csv` to separate `x86_64/` and `aarch64/` folders under one directory, then run `python3 tools/report.py --root /path/to/directory`. The two source revisions must match.
+
+Use `python3 tools/compare.py > target/results.html` for an offline Chinese viewer with group filters, per-input scalar and SIMD results, sortable ratios and all 12 measured times. It embeds the verified numbers and makes no network requests.
+
+## Exact comparisons
+
+The [Rust harness](../tools/oracle.rs) compares each visible Y, Cb and Cr sample by position and checks sentinel values in row padding. The first difference aborts with the input parameters and pixel coordinates. There is no error tolerance.
+
+| Check | Coverage per platform |
+|---|---|
+| Matrix values | Five presets and 36 matrices computed from luma weights, range and bit depth |
+| Transfer functions | 16 H.273 IDs × three internal depths, totaling 3,332,420 forward and inverse entries |
+| Main grid | 16 transfers × four RGB depths × three YUV depths × 24 shapes = 4,608 images |
+| Stress suite | 1,024 cases including odd strides, SIMD boundaries, saturation, nonuniform textures and repeat sweeps |
+| C clients | 1,152 conversions with the same C object linked to upstream, then to Rust shared and static libraries |
+| Timed inputs | 40 additional full-frame pixel comparisons before measurement, with a digest checked on every timed trial |
+
+The grid and stress cases cover 17,898,846 plane samples per Rust path and C reference. Both `Backend::Scalar` and `Backend::Auto` run against both matching arithmetic conventions. This reuses the same images four times. These checks cover the specified cases and compiler settings, with no claim of exhaustive coverage of every possible RGB image or compiler.
+
+### Why the reference platform matters
+
+- `Arithmetic::Native` follows the usual upstream CPU dispatch. For some highly saturated 12/16-bit inputs, the x86 SSE2 filter's final signed 16-bit addition can wrap before clipping. Its scalar tail uses a wider addition. AVX2 and Rust scalar both reproduce the upstream block boundary. `Arithmetic::Wide` selects the scalar C rule. A [regression test](../tests/conversion.rs) fixes one such sample at Y = 3367 versus 3341.
+- Some transfer equations in a generic AArch64 GCC build use fused multiply-add. Generic x86-64 GCC uses separate roundings. Rust follows the respective calculation. The original C outputs for the measured PQ and HLG inputs therefore vary across the two hosts. Each Rust output is checked against the C build on that host. Changing libm, compiler or floating-point contraction flags warrants another comparison.
+- All 16 transfer IDs are tested. The default sRGB path retains SharpYUV's piecewise integer interpolation. [tools/knots.rs](../tools/knots.rs) reproduces the checked-in 1,025 forward and 513 inverse knots. The full lookup tables are populated on demand from the same arithmetic. Small sRGB images use the knots directly.
+
+## Benchmark design
+
+| Set | Content |
+|---|---|
+| 26 public photos | [Google WebP Gallery](https://developers.google.com/speed/webp/gallery1) images 1 and 5, plus [all 24 Kodak RGB images](https://r0k.us/graphics/kodak/) |
+| Eight larger synthetic inputs | Noise, gradients and fine lines, including 10-, 12- and 16-bit RGB, 4K, 12 MP and 48 MP |
+| Four thumbnails | 32×32, 96×96, 160×160 and 129×81, including a saturated 12-bit case |
+| Two HDR inputs | 640×360 synthetic PQ gradient and HLG noise, reported separately |
+
+The [WebP fixture script](../tools/photos.sh) checks both the source files and the RGB bytes decoded with `dwebp -noasm`. The [Kodak manifest](../tools/kodak.csv) contains source and RGB digests. [kodak.py](../tools/kodak.py) reconstructs only those known PNGs, preserving their RGB sample values without applying color profiles. Photos are downloaded on demand and stay out of version control. The two large synthetic images measure memory scaling. They are not camera originals.
+
+The [benchmark driver](../tools/bench.py) pins the parent and all workers to one logical CPU. The same executable calls upstream SIMD C, Rust scalar or Rust auto. It checks for AVX2 or NEON. Each invocation starts a fresh process. The three implementations run in all six relative orders, repeated twice, after two discarded rounds. There are 1,680 invocations per platform, 1,440 of them measured.
+
+- **Time** is the median of 12 calls per implementation and input. The clock covers conversion, including validation, workspace allocation, transfer initialization and any repeat sweeps. Input preparation, creation of the caller's output buffers, digest calculation and process startup are outside the clock. Each trial starts with cold process-local tables.
+- **Memory** is the maximum Linux `VmHWM` of those 12 processes, read from `/proc/self/status` after conversion and output hashing. This includes input, output, code, allocator and runtime. The report uses MiB, raw CSV uses KiB. The value is sensitive to page accounting, especially for icons. No baseline or output buffer is subtracted.
+- **Speedup** divides the original time by Rust auto time. The SIMD column divides Rust scalar time by Rust auto time. The scalar setting disables explicit architecture kernels. LLVM may still vectorize ordinary loops. **RSS saved** is one minus Rust RSS divided by original RSS.
+- **Group comparisons** use the geometric mean of ratios with one vote per image. Time saved uses one minus the reciprocal of the speedup. RSS saved uses one minus the geometric mean of the RSS ratios. The group values are neither the sum of all times nor the maximum across images.
+
+The x86-64 run used a native AMD EPYC cloud workspace. The ARM64 run used a separate self-hosted Linux machine. They are independent comparisons with local upstream builds. CPU load and clock scaling can change absolute values. These numbers apply to the standalone safe Rust converter on packed RGB and caller-owned planes. They do not measure a codec, file I/O or the C adapter's occasional layout copies.
+
+## Implementation and memory
+
+The [streaming engine](../src/engine.rs) keeps two luma rows per band. The upper chroma neighbor already contains the current refinement, while the lower neighbor still holds the previous round. Pipelining these dependencies allows a constant number of live bands. Each conversion uses six bands of 14 bytes per padded column and 19 bytes per padded column for RGB and residuals. The main scratch payload is therefore **103 × even-rounded width bytes**, independent of height. At width 8,000 that is 824,000 bytes, excluding metadata, allocator rounding and tables.
+
+For larger inputs, a few windows predict the first candidate to materialize. The final selection always uses the original whole-image residual rule. If a candidate is wrong, the converter repeats the sweep at the required depth. At most three complete sweeps are needed. This trades possible extra work on unusual images for bounded scratch memory. Preview storage is dropped before creating the main pipeline.
+
+Transfer tables are shared, immutable and cached for the process lifetime. A long-running application using many distinct transfer functions and precisions will keep more tables than a single cold worker. sRGB images below 16,384 pixels bypass the dense table entirely.
