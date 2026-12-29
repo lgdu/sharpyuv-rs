@@ -175,6 +175,23 @@ fn generate<I: Sample>(c: Case) -> (Vec<I>, usize, usize, [usize; 3]) {
         _ => [0, 1, 2],
     };
     let mut data = vec![I::from_code(0xff); if layout == 2 { len * 3 } else { len }];
+    if pattern == 6 {
+        use std::io::Read;
+        assert_eq!((input, layout), (8, 0));
+        let mut file = std::fs::File::open(std::env::var_os("SHARP_PPM").unwrap()).unwrap();
+        let header = format!("P6\n{w} {h}\n255\n");
+        let mut buf = [0u8; 4096];
+        file.read_exact(&mut buf[..header.len()]).unwrap();
+        assert_eq!(&buf[..header.len()], header.as_bytes());
+        for block in data.chunks_mut(buf.len()) {
+            file.read_exact(&mut buf[..block.len()]).unwrap();
+            for (v, b) in block.iter_mut().zip(buf.iter()) {
+                *v = I::from_code(*b as u16);
+            }
+        }
+        assert_eq!(file.read(&mut buf).unwrap(), 0);
+        return (data, step, stride, offsets);
+    }
     let max = (1usize << input) - 1;
     for y in 0..h {
         for x in 0..w {
@@ -290,6 +307,9 @@ fn upstream<I: Sample, O: Sample>(src: Rgb<'_, I>, dst: Yuv420<'_, O>, opts: Opt
 }
 
 fn run<I: Sample, O: Sample>(c: Case, mode: &str) -> (u8, u8) {
+    assert!((1..=32768).contains(&c.w) && (1..=32768).contains(&c.h));
+    assert!(matches!(c.input, 8 | 10 | 12 | 16) && matches!(c.output, 8 | 10 | 12));
+    assert!(c.w * c.h <= 64_000_000);
     let (data, step, stride, offsets) = generate::<I>(c);
     let src = Rgb {
         channels: offsets.map(|start| &data[start..]),
@@ -486,7 +506,10 @@ fn main() {
                 pattern,
                 seed: 0x12345678,
             };
-            dispatch(c, mode);
+            let (n, p) = dispatch(c, if mode == "check" { "verify" } else { mode });
+            if mode == "check" {
+                println!("{n},{p}");
+            }
         }
     }
 }

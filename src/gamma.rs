@@ -153,6 +153,16 @@ const SMPTE_A: f32 = 0.111_572_2;
 const SMPTE_LIMIT: f32 = 0.022_821_585;
 const SCALE_428: f32 = 0.916_555_3;
 
+// GCC contracts these expressions in its baseline AArch64 build, while
+// generic x86-64 uses two roundings. Keep that choice independent of AVX2.
+fn madd(a: f32, b: f32, c: f32) -> f32 {
+    if cfg!(target_arch = "aarch64") {
+        a.mul_add(b, c)
+    } else {
+        a * b + c
+    }
+}
+
 fn decode(t: Transfer, x: f32) -> f32 {
     use Transfer::*;
     match t {
@@ -192,7 +202,7 @@ fn decode(t: Transfer, x: f32) -> f32 {
         }
         Pq => {
             let v = pow(x, 32. / 2523.);
-            let den = (2413. / 128. - 2392. / 128. * v).max(f32::MIN_POSITIVE);
+            let den = madd(-2392. / 128., v, 2413. / 128.).max(f32::MIN_POSITIVE);
             pow((v - 107. / 128.).max(0.) / den, 4096. / 653.)
         }
         Smpte428 => pow(x, 2.6) / SCALE_428,
@@ -214,7 +224,7 @@ fn encode(t: Transfer, x: f32) -> f32 {
             if x < LIMIT {
                 4.5 * x
             } else if x < 1. {
-                1.099_296_8 * pow(x, 0.45) - A
+                madd(1.099_296_8, pow(x, 0.45), -A)
             } else {
                 1.
             }
@@ -225,7 +235,7 @@ fn encode(t: Transfer, x: f32) -> f32 {
             if x < SMPTE_LIMIT {
                 4. * x
             } else if x < 1. {
-                1.111_572_1 * pow(x, 0.45) - SMPTE_A
+                madd(1.111_572_1, pow(x, 0.45), -SMPTE_A)
             } else {
                 1.
             }
@@ -250,7 +260,7 @@ fn encode(t: Transfer, x: f32) -> f32 {
             } else {
                 let v = pow(x, 653. / 4096.);
                 pow(
-                    (107. / 128. + 2413. / 128. * v) / (1. + 2392. / 128. * v),
+                    madd(2413. / 128., v, 107. / 128.) / madd(2392. / 128., v, 1.),
                     2523. / 32.,
                 )
             }
@@ -261,7 +271,7 @@ fn encode(t: Transfer, x: f32) -> f32 {
             if v <= 1. / 12. {
                 (3. * v).sqrt()
             } else {
-                0.178_832_77 * (12. * v - 0.284_668_92).ln() + 0.559_910_7
+                madd(0.178_832_77, madd(12., v, -0.284_668_92).ln(), 0.559_910_7)
             }
         }
         _ => unreachable!(),
