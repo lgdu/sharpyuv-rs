@@ -11,16 +11,16 @@
 
 ## 实测表现
 
-以 libwebp 1.6.0 自带的 SharpYUV 0.4.2 为基线，原版开启 SIMD。两台 Linux 主机各用一个逻辑核。
+以 libwebp 1.6.0 自带的 SharpYUV 0.4.2 为基线，原版在 x86-64 上使用 SSE2，在 ARM64 上使用 NEON。每台 Linux 主机上，两种实现均以单线程运行，固定在同一个逻辑核上。
 
 | 26 张公开照片 | 加速比 | 耗时下降 | 进程峰值内存下降 |
 |---|---:|---:|---:|
-| x86-64 · AVX2 | 5.69× | 82.4% | 41.3% |
-| ARM64 · NEON | 5.85× | 82.9% | 38.4% |
+| x86-64 · AVX2 | 7.32× | 86.3% | 43.6% |
+| ARM64 · NEON | 6.89× | 85.5% | 39.5% |
 
 两张 Google WebP 图库照片和完整 Kodak 24 张照片按单图比值取几何平均。内存包含输入和输出。[40 组完整结果](docs/results/README.md)还覆盖缩略图、高位深、4800 万像素合成图、PQ 和 HLG。以上数据只衡量颜色转换。
 
-[和旧 Rust 版交替测试](docs/results/README.md#change-from-the-previous-rust-implementation)时，26 张照片在 x86-64 和 ARM64 上的耗时分别下降 51.1% 和 51.8%。进程峰值内存分别上升了 4.1% 和 2.7%。
+[与上一版 Rust `c61f2c5` 交替测试](docs/results/README.md#change-from-the-previous-rust-implementation)时，同一组照片在 x86-64 和 ARM64 上的耗时分别缩短 23.5% 和 15.5%，进程峰值内存分别下降 4.0% 和 1.8%。
 
 每个平台都用 5,632 组图像对照原版的 SIMD 和标量构建。Rust 两条路径与相应基线的 Y、U、V 样本逐个一致。原版在不同架构上的部分高位深和 HDR 舍入行为有差异，详见[验证说明](docs/validation.md#why-the-reference-platform-matters)。
 
@@ -32,10 +32,8 @@
 [dependencies.sharpyuv]
 package = "sharpyuv-rs"
 git = "https://github.com/lgdu/sharpyuv-rs.git"
-rev = "1e0b2c7b17996d15ef8ec6e842ae32bd10b1dabb"
+rev = "f728ba21104e1927c90750bad39638fb0df42459"
 ```
-
-上面的 Git 示例锁定了此前公开的版本。要使用本次实测的优化版，将这份源码放到应用的同级目录，把 `git` 和 `rev` 两行替换为 `path = "../sharpyuv-rs"`。
 
 ```rust
 use sharpyuv::{convert, Options, Rgb, Yuv420};

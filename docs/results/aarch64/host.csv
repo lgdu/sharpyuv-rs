@@ -1,2 +1,2 @@
 arch,backend,cpu,kernel,rust,cc,commit,worker_sha256,processor,source_tree
-aarch64,Neon,0,6.17.0-1020-oracle,rustc 1.85.0 (4d91de4e4 2025-02-17),cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0,1e9dc9df2ae738a8c059b330d790230baa812595,f84e26a7ad43aca2051a6e28e9e5bd166e8404a160ac611021f5364ec9e5b5dc,0x41 0xd0c 1,69968ddf2d56202a1da94c5ac28295230271cf9e
+aarch64,Neon,0,6.17.0-1020-oracle,rustc 1.85.0 (4d91de4e4 2025-02-17),cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0,1967a4acf9cfa40d1508c93f02e81f833962017f,6690076528e90b497cc807ad5d9b38daaffbaebfb216b48ce8951550b083d84a,0x41 0xd0c 1,27a271df9c376f232ae79eebdc7bfb18caab789b

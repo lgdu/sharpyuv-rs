@@ -1,0 +1,5 @@
+name,version,mode,cpu,observations,max_threads,fnv64
+noise12MP,after,original,0,754,1,0ab43b80263e0a18
+noise12MP,after,scalar,0,280,1,0ab43b80263e0a18
+noise12MP,after,auto,0,155,1,0ab43b80263e0a18
+noise12MP,before,auto,0,208,1,0ab43b80263e0a18

@@ -1,0 +1,7 @@
+build,function,calls
+cmake,SharpYuvUpdateY_SSE2,1080
+cmake,SharpYuvUpdateRGB_SSE2,1080
+cmake,SharpYuvFilterRow_SSE2,6480
+plain,SharpYuvUpdateY_C,1080
+plain,SharpYuvUpdateRGB_C,1080
+plain,SharpYuvFilterRow_C,6480

@@ -152,6 +152,88 @@ def icon_recheck(folder, host, results):
     return paired(extra, host, {"icon32": results["icon32"]}, 240)["icon32"]
 
 
+def longer_runs(root, runs):
+    """Include complete native photo and thumbnail rechecks if supplied."""
+    groups = [
+        ("photos", bench.STANDARD[:2] + bench.KODAK, 60),
+        ("thumbnails", bench.SMALL, 240),
+    ]
+    if not any((root / a / label).exists() for a in runs for label, _, _ in groups):
+        return []
+    page = ["### Additional paired measurements", "",
+            "These new processes used the same pinned CPU and binaries. "
+            "All inputs in each group were repeated, including the faster ones. "
+            "The numbers above still use the original 12 trials.", "",
+            "| CPU | Inputs | Rounds per input | Faster | Time saved | Peak RSS saved | CSV |",
+            "|---|---|---:|---:|---:|---:|---|"]
+    for arch, (host, results) in runs.items():
+        folder = root / arch
+        for label, samples, repeats in groups:
+            path = folder / label
+            require(read(path, "paired-host") == read(folder, "paired-host"),
+                    f"changed workers for {arch}/{label}")
+            names = {s[0] for s in samples}
+            subset = {n: r for n, r in results.items() if n in names}
+            rows = paired(path, host, subset, repeats)
+            require(set(rows) == names, f"incomplete {arch}/{label} recheck")
+            wins = sum(float(r["time_saved_pct"]) > 0 for r in rows.values())
+            time = geometric_mean(float(r["after_ms"]) / float(r["before_ms"]) for r in rows.values())
+            rss = geometric_mean(int(r["after_kib"]) / int(r["before_kib"]) for r in rows.values())
+            page.append(f"| {arch} | {label.title()} | {repeats} | {wins}/{len(rows)} | "
+                        f"{100*(1-time):.1f}% | {100*(1-rss):.1f}% | "
+                        f"[Summary]({arch}/{label}/paired-summary.csv) · "
+                        f"[Trials]({arch}/{label}/paired-trials.csv) |")
+    return page + [""]
+
+
+def targeted_runs(root, runs):
+    """Audit the optional follow-up for the four synthetic inputs."""
+    arch = "x86_64"
+    path = root / arch / "synthetic"
+    if not path.exists():
+        return []
+    host, results = runs[arch]
+    require(read(path, "paired-host") == read(root / arch, "paired-host"),
+            "changed workers for x86-64 synthetic recheck")
+    cases = ("lines", "rgb16", "pq", "hlg")
+    extra = paired(path, host, {n: results[n] for n in cases}, 60)
+    require(tuple(extra) == cases, "incomplete x86-64 synthetic recheck")
+    primary = {r["name"]: r for r in read(root / arch, "paired-summary")}
+    page = ["A targeted follow-up repeated four x86-64 synthetic inputs. "
+            "Each showed less than 10% improvement in either the initial run or a separate "
+            "test with a persistent process. Both columns below use fresh processes. "
+            "The additional rounds are excluded from the group statistics above. "
+            "[Summary](x86_64/synthetic/paired-summary.csv) · "
+            "[Trials](x86_64/synthetic/paired-trials.csv)", "",
+            "| Input | Time saved, 12 rounds | Time saved, 60 more rounds |",
+            "|---|---:|---:|"]
+    for name in cases:
+        page.append(f"| `{name}` | {float(primary[name]['time_saved_pct']):.1f}% | "
+                    f"{float(extra[name]['time_saved_pct']):.1f}% |")
+    return page + [""]
+
+
+def diagnostics(folder, host, results):
+    """Cross-check the optional, separately collected Linux observations."""
+    if not any((folder / f"{name}.csv").exists() for name in ("threads", "dispatch")):
+        return False
+    records = read(folder, "threads")
+    modes = [("after", m) for m in bench.MODES] + [("before", "auto")]
+    require([(r["version"], r["mode"]) for r in records] == modes and
+            all(r["cpu"] == host["cpu"] and int(r["observations"]) > 5 and
+                r["max_threads"] == "1" and r["name"] == "noise12MP" and
+                r["fnv64"] == results["noise12MP"]["fnv64"] for r in records),
+            "thread count, output or affinity mismatch")
+    records = read(folder, "dispatch")
+    native = "SSE2" if host["arch"] == "x86_64" else "NEON"
+    expected = [(build, f"SharpYuv{kernel}_{kind}") for build, kind in
+                (("cmake", native), ("plain", "C"))
+                for kernel in ("UpdateY", "UpdateRGB", "FilterRow")]
+    require([(r["build"], r["function"]) for r in records] == expected and
+            all(int(r["calls"]) > 0 for r in records), "wrong C reference dispatch")
+    return True
+
+
 def render(root):
     runs = {arch: validate(root / arch, arch) for arch in TARGETS}
     revision = runs["x86_64"][0]["commit"]
@@ -169,7 +251,7 @@ def render(root):
         "# Native SharpYUV measurements", "",
         source +
         "The baseline is SharpYUV 0.4.2 from libwebp 1.6.0 with SIMD enabled. "
-        "Each trial performs one complete RGB to YUV 4:2:0 conversion on one logical CPU.", "",
+        "Each trial performs one single-threaded RGB to YUV 4:2:0 conversion on one logical CPU.", "",
         "For each input and implementation we discard two warm-ups, take the median of 12 "
         "elapsed times and the largest of 12 process peak RSS readings. "
         "RSS includes the resident input and output. A positive saving means lower memory use. "
@@ -193,6 +275,19 @@ def render(root):
                          f"| {simd:.2f}× | {mem:.1f}% |")
     pages += ["", "The two HDR cases amplify the effect of caching the original transfer "
               "equations. They do not predict the speedup of an HEIC, AVIF or WebP codec.", ""]
+    pages += ["### Per-input results against upstream C", "",
+              "| CPU | Faster with lower RSS | At least 2× speedup | RSS down ≥30% | Both thresholds |",
+              "|---|---:|---:|---:|---:|"]
+    for arch, (_, results) in runs.items():
+        ratios = [(float(r["original_ms"]) / float(r["auto_ms"]),
+                   int(r["auto_kib"]) / int(r["original_kib"])) for r in results.values()]
+        improved = sum(t > 1 and m < 1 for t, m in ratios)
+        fast = sum(t >= 2 for t, _ in ratios)
+        lean = sum(m <= 0.7 for _, m in ratios)
+        both = sum(t >= 2 and m <= 0.7 for t, m in ratios)
+        n = len(ratios)
+        pages.append(f"| {arch} | {improved}/{n} | {fast}/{n} | {lean}/{n} | {both}/{n} |")
+    pages.append("")
     comparisons = {arch: paired(root / arch, *run) for arch, run in runs.items()}
     if any(comparisons.values()):
         require(all(comparisons.values()), "missing paired data on one architecture")
@@ -230,6 +325,21 @@ def render(root):
                           f"{float(extra['after_ms'])*1000:.1f} µs. "
                           "The group counts and ratios above use the original 12 rounds. "
                           f"[Summary]({path}/paired-summary.csv) · [Trials]({path}/paired-trials.csv).", ""]
+    pages += longer_runs(root, runs)
+    pages += targeted_runs(root, runs)
+    probes = {a: diagnostics(root / a, *run) for a, run in runs.items()}
+    if any(probes.values()):
+        require(all(probes.values()), "missing diagnostics on one architecture")
+        pages += ["## Thread and SIMD checks", "",
+                  "In a separate 12 MP conversion, Linux reported one thread on the selected "
+                  "CPU for upstream C, Rust scalar and both Rust SIMD workers. A separate "
+                  "1080p probe counted calls to the C luma update, RGB update and row filter. "
+                  "All three used SSE2 on x86-64 and NEON on ARM64. The control builds used "
+                  "the scalar C functions. Neither probe ran during timing.", "",
+                  "| CPU | Thread observations | C kernel calls |", "|---|---|---|"]
+        for a in runs:
+            pages.append(f"| {a} | [Samples]({a}/threads.csv) | [Calls]({a}/dispatch.csv) |")
+        pages += [""]
     for arch, (host, results) in runs.items():
         backend = host["backend"].upper()
         c = "SSE2" if arch == "x86_64" else "NEON"

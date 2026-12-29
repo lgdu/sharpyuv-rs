@@ -11,16 +11,16 @@ Sharp RGB to YUV 4:2:0 conversion in pure Rust. Keep colored text, fine lines an
 
 ## Measured on Linux
 
-One logical CPU, compared with the SIMD-enabled [SharpYUV 0.4.2](https://github.com/webmproject/libwebp/tree/v1.6.0/sharpyuv) in libwebp 1.6.0.
+Both implementations used one thread pinned to the same logical CPU on each machine. Upstream [SharpYUV 0.4.2](https://github.com/webmproject/libwebp/tree/v1.6.0/sharpyuv) in libwebp 1.6.0 used SSE2 on x86-64 and NEON on ARM64.
 
 | Public photos · 26 inputs | Speedup | Less time | Lower peak RSS |
 |---|---:|---:|---:|
-| x86-64 · AVX2 | 5.69× | 82.4% | 41.3% |
-| ARM64 · NEON | 5.85× | 82.9% | 38.4% |
+| x86-64 · AVX2 | 7.32× | 86.3% | 43.6% |
+| ARM64 · NEON | 6.89× | 85.5% | 39.5% |
 
 Two WebP Gallery images and all 24 Kodak photos, weighted equally by geometric mean. Peak RSS includes the input and output. The [full 40-input report](docs/results/README.md) also covers thumbnails, high bit depths, 48 MP synthetic data, PQ and HLG. Those numbers describe standalone conversion.
 
-In [alternating tests against the previous Rust version](docs/results/README.md#change-from-the-previous-rust-implementation), time fell 51.1% on x86-64 and 51.8% on ARM64 across the 26 photos. Process peak RSS rose by 4.1% and 2.7% respectively.
+In [alternating runs against Rust `c61f2c5`](docs/results/README.md#change-from-the-previous-rust-implementation), the same photos took 23.5% less time on x86-64 and 15.5% less on ARM64. Peak RSS fell by 4.0% and 1.8%, respectively.
 
 On both platforms, Rust scalar and SIMD matched every Y, U and V sample in 5,632 test images for each corresponding native and scalar C build. [Why the reference build matters](docs/validation.md#why-the-reference-platform-matters).
 
@@ -32,10 +32,8 @@ With Rust 1.85 or newer, add this dependency to your application's `Cargo.toml`.
 [dependencies.sharpyuv]
 package = "sharpyuv-rs"
 git = "https://github.com/lgdu/sharpyuv-rs.git"
-rev = "1e0b2c7b17996d15ef8ec6e842ae32bd10b1dabb"
+rev = "f728ba21104e1927c90750bad39638fb0df42459"
 ```
-
-The Git example pins the earlier public version. To use the optimized code measured here, put this checkout next to your project and replace `git` and `rev` with `path = "../sharpyuv-rs"`.
 
 ```rust
 use sharpyuv::{convert, Options, Rgb, Yuv420};

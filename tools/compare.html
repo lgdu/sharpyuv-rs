@@ -49,7 +49,7 @@ footer{margin-top:23px;font-size:13px}footer p{margin-top:6px;max-width:1000px}
 <option value="pair">对比优化前的 Rust 版</option>
 <option value="c">对比原版 SharpYUV（SIMD）</option>
 </select></div>
-<p>原版 SharpYUV 0.4.2 与纯 Rust 实现 · 单核 RGB 转 YUV 4:2:0 · 两台原生 Linux 主机</p>
+<p>原版 SharpYUV 0.4.2 与纯 Rust 实现 · 单线程 RGB 转 YUV 4:2:0 · 两台原生 Linux 主机</p>
 </header>
 <nav id="filters" aria-label="选择样本组"></nav>
 <div id="cards" class="grid" aria-live="polite"></div>
@@ -68,7 +68,7 @@ footer{margin-top:23px;font-size:13px}footer p{margin-top:6px;max-width:1000px}
 </table></div>
 <footer>
 <h3>如何阅读</h3>
-<p>每张图在每个实现中预热 2 次，再用独立进程测量 12 次。耗时取转换调用的中位数，计入首次建表和内部分配，排除文件读取和解码。峰值取 12 次进程 VmHWM 的最大值，包含输入和输出。负降幅表示占用增加。</p>
+<p>所有转换固定在一个逻辑核上，每张图在每个实现中预热 2 次，再用独立进程测量 12 次。耗时取转换调用的中位数，计入首次建表和内部分配，排除文件读取和解码。峰值取 12 次进程 VmHWM 的最大值，包含输入和输出。负降幅表示占用增加。</p>
 <p>加速比为所选基线耗时除以新版 Rust 耗时。分组统计对每张图的比值取几何平均，耗时和内存降幅再由平均比值换算。蓝色和绿色分别代表 x86-64 和 ARM64。每组条形图都以该组最大值为满格。</p>
 <p id="pairnote" hidden>新旧 Rust 对照与原版 C 对照分别计时。新旧两版交替执行，各有 6 次先跑、6 次后跑。切换基线后，两组中的新版绝对耗时也会随实测批次变化。</p>
 <p>两端各 5,632 组图像通过对应平台的原版 SIMD 和原版标量对照。计时前还直接核对了 40 张图像的全部 Y、U、V 样本。PQ 和 HLG 跨平台的原版计算存在浮点舍入差异，两端 Rust 均与本机原版逐像素一致。</p>
