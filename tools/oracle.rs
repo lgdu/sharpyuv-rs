@@ -494,13 +494,24 @@ fn main() {
             let input = args[4].parse().unwrap();
             let output = args[5].parse().unwrap();
             let pattern = args[6].parse().unwrap();
-            let matrix = Matrix::from_kr_kb(0.2126, 0.0722, output, Range::Limited).unwrap();
+            let transfer = match args.get(7).map(String::as_str).unwrap_or("srgb") {
+                "srgb" => Transfer::Srgb,
+                "pq" => Transfer::Pq,
+                "hlg" => Transfer::Hlg,
+                _ => panic!("unknown transfer"),
+            };
+            let (kr, kb) = if transfer == Transfer::Srgb {
+                (0.2126, 0.0722)
+            } else {
+                (0.2627, 0.0593)
+            };
+            let matrix = Matrix::from_kr_kb(kr, kb, output, Range::Limited).unwrap();
             let c = Case {
                 w,
                 h,
                 input,
                 output,
-                transfer: Transfer::Srgb,
+                transfer,
                 matrix,
                 layout: 0,
                 pattern,

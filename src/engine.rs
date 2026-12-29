@@ -246,6 +246,7 @@ impl Pipeline {
         &mut self,
         src: Rgb<'_, I>,
         rounds: usize,
+        trim: usize,
         mut emit: impl FnMut(usize, &Band),
     ) -> [u64; 4] {
         let Self {
@@ -267,7 +268,10 @@ impl Pipeline {
                     let row = tick - i - 1;
                     let above = (row > 0).then_some(&tail[0]);
                     let below = (row + 1 < rows).then_some(&*incoming);
-                    sums[i] += work.refine(slot, above, below);
+                    let residual = work.refine(slot, above, below);
+                    if row >= trim && row + trim < rows {
+                        sums[i] += residual;
+                    }
                 }
                 swap(slot, incoming);
             }
@@ -292,9 +296,34 @@ fn predict<I: Sample>(
     if src.width.saturating_mul(src.height) < 64 * 1024 {
         return Ok(if src.depth == 8 { 2 } else { 4 });
     }
-    let width = src.width.min(96);
-    let height = src.height.min(16);
+    let (sums, limit) = sample(src, tables, backend, arithmetic, 96, 16)?;
+    // Near the threshold a few boundary pixels can change the estimate.
+    // Spend a little more work on wider windows to avoid a full replay.
+    let marginal = |n: u64| n.abs_diff(limit) <= limit / 8;
+    if src.width.saturating_mul(src.height) >= 512 * 1024
+        && (marginal(sums[1]) || (sums[1] >= limit && marginal(sums[2])))
+    {
+        let width = src.width.min(4096);
+        let height = (src.height / 128).clamp(12, 32);
+        let (sums, limit) = sample(src, tables, backend, arithmetic, width, height)?;
+        return Ok(choose(sums, limit, 4));
+    }
+    Ok(choose(sums, limit, 4))
+}
+
+fn sample<I: Sample>(
+    src: Rgb<'_, I>,
+    tables: &'static Tables,
+    backend: Backend,
+    arithmetic: crate::Arithmetic,
+    max_width: usize,
+    max_height: usize,
+) -> Result<([u64; 4], u64), Error> {
+    let width = src.width.min(max_width);
+    let height = src.height.min(max_height);
     let w = width.next_multiple_of(2);
+    // Do not count the artificial top and bottom boundaries of tall previews.
+    let trim = if height >= 12 { 2 } else { 0 };
     let mut preview = Pipeline::new(w, tables, backend, arithmetic)?;
     let mut sums = [0; 4];
     for (i, j) in [2, 4, 0, 3, 1].into_iter().enumerate() {
@@ -307,15 +336,14 @@ fn predict<I: Sample>(
             channels: src.channels.map(|c| &c[offset..]),
             ..src
         };
-        let result = preview.sweep(window, 4, |_, _| {});
+        let result = preview.sweep(window, 4, trim, |_, _| {});
         for (v, n) in sums.iter_mut().zip(result) {
             *v += n;
         }
     }
-    Ok(choose(
+    Ok((
         sums,
-        6 * 5 * w as u64 * height.div_ceil(2) as u64,
-        4,
+        6 * 5 * w as u64 * (height.div_ceil(2) - 2 * trim) as u64,
     ))
 }
 
@@ -337,7 +365,7 @@ pub(crate) fn run<I: Sample, O: Sample>(
     let mut passes = 0;
     loop {
         passes += 1;
-        let sums = pipeline.sweep(src, rounds, |row, band| {
+        let sums = pipeline.sweep(src, rounds, 0, |row, band| {
             write(&mut dst, band, row, src.width, src.height, &matrix)
         });
         let selected = choose(sums, threshold, rounds);
