@@ -1,0 +1,20 @@
+[package]
+name = "sharpyuv-rs"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Sharp RGB to YUV 4:2:0 conversion in pure Rust, with AVX2 and NEON"
+license = "BSD-3-Clause"
+repository = "https://github.com/lgdu/sharpyuv-rs"
+keywords = ["sharpyuv", "webp", "yuv", "simd", "image"]
+categories = ["multimedia::images", "multimedia::encoding"]
+include = ["/src", "/tests", "README.md", "LICENSE", "PATENTS", "NOTICE", "Cargo.toml"]
+
+[lib]
+name = "sharpyuv"
+
+[workspace]
+resolver = "3"
+
+[profile.release]
+codegen-units = 1

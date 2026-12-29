@@ -1,0 +1,10 @@
+sharpyuv-rs
+Copyright (c) 2026 sharpyuv-rs contributors
+
+This Rust implementation is derived from SharpYUV 0.4.2 in libwebp 1.6.0.
+Copyright 2022 Google Inc. All Rights Reserved.
+The original conversion algorithm is by Pascal Massimino (Skal) and the
+WebP contributors. See LICENSE for the upstream BSD terms and PATENTS for
+the upstream additional intellectual property rights grant.
+
+https://github.com/webmproject/libwebp/tree/v1.6.0/sharpyuv
