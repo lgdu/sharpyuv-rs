@@ -24,12 +24,16 @@
 
 ## 快速使用
 
-需要 Rust 1.85 或以上版本。将本仓库和应用项目放到同一父目录下，在应用的 `Cargo.toml` 中添加依赖。
+使用 Rust 1.85 或更高版本，在应用的 `Cargo.toml` 中添加以下依赖。
 
 ```toml
-[dependencies]
-sharpyuv = { package = "sharpyuv-rs", path = "../sharpyuv-rs" }
+[dependencies.sharpyuv]
+package = "sharpyuv-rs"
+git = "https://github.com/lgdu/sharpyuv-rs.git"
+rev = "1e0b2c7b17996d15ef8ec6e842ae32bd10b1dabb"
 ```
+
+如果已将仓库克隆到应用的同级目录，把 `git` 和 `rev` 两行替换为 `path = "../sharpyuv-rs"` 即可。
 
 ```rust
 use sharpyuv::{convert, Options, Rgb, Yuv420};

@@ -24,12 +24,16 @@ On both platforms, Rust scalar and SIMD matched every Y, U and V sample in 5,632
 
 ## Get started
 
-Use Rust 1.85 or newer. With this checkout next to your project, add the following dependency.
+With Rust 1.85 or newer, add this dependency to your application's `Cargo.toml`.
 
 ```toml
-[dependencies]
-sharpyuv = { package = "sharpyuv-rs", path = "../sharpyuv-rs" }
+[dependencies.sharpyuv]
+package = "sharpyuv-rs"
+git = "https://github.com/lgdu/sharpyuv-rs.git"
+rev = "1e0b2c7b17996d15ef8ec6e842ae32bd10b1dabb"
 ```
+
+For a local checkout next to your project, replace `git` and `rev` with `path = "../sharpyuv-rs"`.
 
 ```rust
 use sharpyuv::{convert, Options, Rgb, Yuv420};
