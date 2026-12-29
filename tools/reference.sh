@@ -21,7 +21,8 @@ cmake -S "$root/libwebp-1.6.0" -B "$root/cmake" \
   -DWEBP_BUILD_VWEBP=OFF -DWEBP_BUILD_WEBPINFO=OFF -DWEBP_BUILD_WEBPMUX=OFF \
   -DWEBP_BUILD_LIBWEBPMUX=OFF -DWEBP_BUILD_WEBP_JS=OFF
 cmake --build "$root/cmake" --target sharpyuv --parallel 2
+nm "$root/cmake/libsharpyuv.a" > "$root/symbols.txt"
 case "$(uname -m)" in
-  x86_64) grep -q '^#define WEBP_HAVE_SSE2 1' "$root/cmake/src/webp/config.h";;
-  aarch64) grep -q '^#define WEBP_HAVE_NEON 1' "$root/cmake/src/webp/config.h";;
+  x86_64) grep -w 'SharpYuvUpdateY_SSE2' "$root/symbols.txt";;
+  aarch64) grep -w 'SharpYuvUpdateY_NEON' "$root/symbols.txt";;
 esac
