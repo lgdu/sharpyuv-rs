@@ -33,7 +33,12 @@ PC
 )
 if [[ -f target/c-api/upstream.bin ]]; then
   export PKG_CONFIG_PATH="$dir/lib/pkgconfig"
-  cc -std=c11 -O2 -Werror -Wall -Wextra $(pkg-config --cflags libsharpyuv) \
-    tools/c_client.c $(pkg-config --libs libsharpyuv) -o target/c-api/sdk-client
+  if command -v pkg-config >/dev/null; then
+    cc -std=c11 -O2 -Werror -Wall -Wextra $(pkg-config --cflags libsharpyuv) \
+      tools/c_client.c $(pkg-config --libs libsharpyuv) -o target/c-api/sdk-client
+  else
+    cc -std=c11 -O2 -Werror -Wall -Wextra -I "$dir/include" tools/c_client.c \
+      -L "$dir/lib" -lsharpyuv -o target/c-api/sdk-client
+  fi
   LD_LIBRARY_PATH="$dir/lib" target/c-api/sdk-client | cmp target/c-api/upstream.bin -
 fi

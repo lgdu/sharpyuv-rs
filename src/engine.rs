@@ -40,12 +40,18 @@ impl Band {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Mapping {
+    Dense(&'static Tables),
+    Knots(u8),
+}
+
 /// All internal samples have either ten, twelve or fourteen significant bits.
 struct Work {
     w: usize,
     max: i32,
     kernels: Kernels,
-    tables: &'static Tables,
+    tables: Mapping,
     rgb: Vec<u16>,
     y: Vec<u16>,
     uv: Vec<i16>,
@@ -59,15 +65,48 @@ fn gray(r: i32, g: i32, b: i32) -> i32 {
 }
 
 // Decode each sample once for both the linear luma and the 2x2 mean.
-fn measure(rgb: &[u16], y: &mut [u16], uv: &mut [i16], tables: &Tables) {
+fn measure(rgb: &[u16], y: &mut [u16], uv: &mut [i16], tables: Mapping) {
+    match tables {
+        Mapping::Dense(t) => measure_with(
+            rgb,
+            y,
+            uv,
+            |v| t.linear[v as usize],
+            |v| t.gamma[v as usize],
+        ),
+        // With 8-bit RGB the working precision equals the forward knot
+        // precision. A constant bit count eliminates interpolation there.
+        Mapping::Knots(10) => measure_with(
+            rgb,
+            y,
+            uv,
+            |v| gamma::srgb_linear(v as usize, 10),
+            |v| gamma::srgb_gamma(v as usize, 10),
+        ),
+        Mapping::Knots(bits) => measure_with(
+            rgb,
+            y,
+            uv,
+            |v| gamma::srgb_linear(v as usize, bits),
+            |v| gamma::srgb_gamma(v as usize, bits),
+        ),
+    }
+}
+
+#[inline(always)]
+fn measure_with(
+    rgb: &[u16],
+    y: &mut [u16],
+    uv: &mut [i16],
+    linear: impl Fn(u16) -> i32,
+    gamma: impl Fn(i32) -> u16,
+) {
     let w = y.len() / 2;
     let half = w / 2;
     let (top, bottom) = rgb.split_at(3 * w);
     let (top_y, bottom_y) = y.split_at_mut(w);
     let (r_uv, gb_uv) = uv.split_at_mut(half);
     let (g_uv, b_uv) = gb_uv.split_at_mut(half);
-    let linear = |v: u16| tables.linear[v as usize];
-    let gamma = |v: i32| tables.gamma[v as usize];
     for i in 0..half {
         let x = i * 2;
         let block = |p: usize| {
@@ -219,7 +258,7 @@ struct Pipeline {
 impl Pipeline {
     fn new(
         w: usize,
-        tables: &'static Tables,
+        tables: Mapping,
         backend: Backend,
         arithmetic: crate::Arithmetic,
     ) -> Result<Self, Error> {
@@ -230,7 +269,10 @@ impl Pipeline {
         Ok(Self {
             work: Work {
                 w,
-                max: tables.linear.len() as i32 - 1,
+                max: match tables {
+                    Mapping::Dense(t) => t.linear.len() as i32 - 1,
+                    Mapping::Knots(bits) => (1 << bits) - 1,
+                },
                 kernels: Kernels::new(backend, arithmetic),
                 tables,
                 rgb: zeros(6 * w)?,
@@ -289,23 +331,30 @@ impl Pipeline {
 // makes the final decision with the exact original convergence test.
 fn predict<I: Sample>(
     src: Rgb<'_, I>,
-    tables: &'static Tables,
+    tables: Mapping,
     backend: Backend,
     arithmetic: crate::Arithmetic,
 ) -> Result<usize, Error> {
-    if src.width.saturating_mul(src.height) < 64 * 1024 {
+    let area = src.width.saturating_mul(src.height);
+    if area < 1024 {
         return Ok(if src.depth == 8 { 2 } else { 4 });
     }
-    let (sums, limit) = sample(src, tables, backend, arithmetic, 96, 16)?;
+    // Bound prediction work on small inputs. A single centered window is
+    // enough for icons, then widen the sample as the image grows.
+    let windows = match area {
+        0..4096 => (16, 8, 1),
+        4096..16384 => (24, 12, 3),
+        16384..65536 => (32, 12, 5),
+        _ => (96, 16, 5),
+    };
+    let (sums, limit) = sample(src, tables, backend, arithmetic, windows)?;
     // Near the threshold a few boundary pixels can change the estimate.
     // Spend a little more work on wider windows to avoid a full replay.
     let marginal = |n: u64| n.abs_diff(limit) <= limit / 8;
-    if src.width.saturating_mul(src.height) >= 512 * 1024
-        && (marginal(sums[1]) || (sums[1] >= limit && marginal(sums[2])))
-    {
+    if area >= 512 * 1024 && (marginal(sums[1]) || (sums[1] >= limit && marginal(sums[2]))) {
         let width = src.width.min(4096);
         let height = (src.height / 128).clamp(12, 32);
-        let (sums, limit) = sample(src, tables, backend, arithmetic, width, height)?;
+        let (sums, limit) = sample(src, tables, backend, arithmetic, (width, height, 5))?;
         return Ok(choose(sums, limit, 4));
     }
     Ok(choose(sums, limit, 4))
@@ -313,11 +362,10 @@ fn predict<I: Sample>(
 
 fn sample<I: Sample>(
     src: Rgb<'_, I>,
-    tables: &'static Tables,
+    tables: Mapping,
     backend: Backend,
     arithmetic: crate::Arithmetic,
-    max_width: usize,
-    max_height: usize,
+    (max_width, max_height, count): (usize, usize, usize),
 ) -> Result<([u64; 4], u64), Error> {
     let width = src.width.min(max_width);
     let height = src.height.min(max_height);
@@ -326,7 +374,12 @@ fn sample<I: Sample>(
     let trim = if height >= 12 { 2 } else { 0 };
     let mut preview = Pipeline::new(w, tables, backend, arithmetic)?;
     let mut sums = [0; 4];
-    for (i, j) in [2, 4, 0, 3, 1].into_iter().enumerate() {
+    let positions = if count == 5 {
+        [(0, 2), (1, 4), (2, 0), (3, 3), (4, 1)]
+    } else {
+        [(2, 2), (4, 4), (0, 0), (0, 4), (4, 0)]
+    };
+    for (i, j) in positions.into_iter().take(count) {
         let top = (((src.height - height) as u64 * (2 * i + 1) as u64 / 10) as usize) & !1;
         let left = (((src.width - width) as u64 * (2 * j + 1) as u64 / 10) as usize) & !1;
         let offset = top * src.stride + left * src.step;
@@ -343,7 +396,7 @@ fn sample<I: Sample>(
     }
     Ok((
         sums,
-        6 * 5 * w as u64 * (height.div_ceil(2) - 2 * trim) as u64,
+        6 * count as u64 * w as u64 * (height.div_ceil(2) - 2 * trim) as u64,
     ))
 }
 
@@ -358,7 +411,11 @@ pub(crate) fn run<I: Sample, O: Sample>(
     let w = src.width.next_multiple_of(2);
     let rows = src.height.div_ceil(2);
     let bits = (src.depth + 2).min(14);
-    let tables = gamma::tables(transfer, bits)?;
+    let tables = if transfer == Transfer::Srgb && src.width.saturating_mul(src.height) < 16 * 1024 {
+        Mapping::Knots(bits)
+    } else {
+        Mapping::Dense(gamma::tables(transfer, bits)?)
+    };
     let mut rounds = predict(src, tables, backend, arithmetic)?;
     let mut pipeline = Pipeline::new(w, tables, backend, arithmetic)?;
     let threshold = 6 * w as u64 * rows as u64;

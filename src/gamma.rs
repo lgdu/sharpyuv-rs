@@ -77,13 +77,12 @@ pub(crate) fn tables(t: Transfer, bits: u8) -> Result<&'static Tables, Error> {
         .try_reserve_exact(max + 1)
         .map_err(|_| Error::Allocation)?;
     if curve == Transfer::Srgb {
-        let (f, g) = srgb_curves();
-        linear.extend((0..=max).map(|v| interp(&f, v, bits - 10, 0)));
+        linear.extend((0..=max).map(|v| srgb_linear(v, bits)));
         let end = linear[max] as usize;
         gamma
             .try_reserve_exact(end + 1)
             .map_err(|_| Error::Allocation)?;
-        gamma.extend((0..=end).map(|v| interp(&g, v, 7, 16 - bits) as u16));
+        gamma.extend((0..=end).map(|v| srgb_gamma(v, bits)));
     } else if curve == Transfer::Linear {
         linear.extend(0..=max as i32);
         gamma
@@ -103,31 +102,21 @@ pub(crate) fn tables(t: Transfer, bits: u8) -> Result<&'static Tables, Error> {
     Ok(cell.get_or_init(|| Tables { linear, gamma }))
 }
 
-fn srgb_curves() -> ([i32; 1025], [i32; 513]) {
-    const A: f64 = 0.09929682680944;
-    const LIMIT: f64 = 0.018053968510807;
-    const EXP: f64 = 1. / 0.45;
-    let forward = std::array::from_fn(|i| {
-        let x = i as f64 / 1024.;
-        let v = if x <= 4.5 * LIMIT {
-            x / 4.5
-        } else {
-            ((1. / (1. + A)) * (x + A)).powf(EXP)
-        };
-        (v * 65536. + 0.5) as i32
-    });
-    let inverse = std::array::from_fn(|i| {
-        let x = i as f64 / 512.;
-        let v = if x <= LIMIT {
-            x * 4.5
-        } else {
-            (1. + A) * x.powf(1. / EXP) - A
-        };
-        (v * 65536. + 0.5) as i32
-    });
-    (forward, inverse)
+include!("knots.rs");
+
+// For thumbnails the original two small sets of knots are cheaper than
+// materializing a dense inverse table on the first conversion.
+#[inline(always)]
+pub(crate) fn srgb_linear(code: usize, bits: u8) -> i32 {
+    interp(&SRGB_FORWARD, code, bits - 10, 0)
 }
 
+#[inline(always)]
+pub(crate) fn srgb_gamma(code: usize, bits: u8) -> u16 {
+    interp(&SRGB_INVERSE, code, 7, 16 - bits) as u16
+}
+
+#[inline(always)]
 fn interp(table: &[i32], sample: usize, bits: u8, drop: u8) -> i32 {
     let i = sample >> bits;
     let a = table[i] >> drop;

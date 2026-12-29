@@ -13,7 +13,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKER = ROOT / "target/oracle"
-SAMPLES = [
+STANDARD = [
     # name, width, height, RGB depth, YUV depth, pattern, transfer
     ("gallery1", 550, 368, 8, 8, 6, "srgb"),
     ("gallery5", 1024, 752, 8, 8, 6, "srgb"),
@@ -28,6 +28,16 @@ SAMPLES = [
     ("pq", 640, 360, 10, 10, 1, "pq"),
     ("hlg", 640, 360, 12, 10, 0, "hlg"),
 ]
+SMALL = [
+    ("icon32", 32, 32, 8, 8, 2, "srgb"),
+    ("thumb96", 96, 96, 8, 8, 2, "srgb"),
+    ("thumb160", 160, 160, 8, 8, 0, "srgb"),
+    ("thumb12bit", 129, 81, 12, 12, 3, "srgb"),
+]
+with (ROOT / "tools/kodak.csv").open() as f:
+    KODAK = [(r["name"], int(r["width"]), int(r["height"]), 8, 8, 6, "srgb")
+             for r in csv.DictReader(f)]
+SAMPLES = STANDARD + SMALL + KODAK
 MODES = ("original", "scalar", "auto")
 ORDERS = list(itertools.permutations(MODES))
 FIELDS = ("arch,name,width,height,input,output,pattern,transfer,trial,mode,"
@@ -77,12 +87,18 @@ def run(folder, repeats, chosen):
     ref = Path(os.environ.get("REF_DIR", ROOT / "target/reference"))
     with (folder / "host.csv").open("w", newline="") as f:
         meta = csv.writer(f, lineterminator="\n")
-        meta.writerow(["arch", "backend", "cpu", "kernel", "rust", "cc", "commit", "worker_sha256"])
+        meta.writerow(["arch", "backend", "cpu", "kernel", "rust", "cc", "commit", "worker_sha256", "processor"])
+        processor = dict(line.strip().split(":", 1) for line in
+                         Path("/proc/cpuinfo").read_text().split("\n\n")[0].splitlines() if ":" in line)
+        processor = {k.strip(): v.strip() for k, v in processor.items()}
+        name = processor.get("model name") or " ".join(
+            processor.get(k, "?") for k in ("CPU implementer", "CPU part", "CPU revision"))
+
         def line(*args):
             return subprocess.check_output(args, text=True).splitlines()[0]
         meta.writerow([arch, backend, cpu, platform.release(), line("rustc", "-V"),
-                       line(os.environ.get("CC", "cc"), "--version"), line("git", "rev-parse", "HEAD"),
-                       hashlib.sha256(WORKER.read_bytes()).hexdigest()])
+                       line(os.environ.get("CC", "cc"), "--version"), (line("git", "rev-parse", "HEAD") if (ROOT / '.git').exists() else 'archive'),
+                       hashlib.sha256(WORKER.read_bytes()).hexdigest(), name])
     with (folder / "trials.csv").open("w", newline="") as f, (folder / "summary.csv").open("w", newline="") as s:
         raw = csv.DictWriter(f, fieldnames=FIELDS, lineterminator="\n")
         raw.writeheader()
