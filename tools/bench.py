@@ -87,7 +87,8 @@ def run(folder, repeats, chosen):
     ref = Path(os.environ.get("REF_DIR", ROOT / "target/reference"))
     with (folder / "host.csv").open("w", newline="") as f:
         meta = csv.writer(f, lineterminator="\n")
-        meta.writerow(["arch", "backend", "cpu", "kernel", "rust", "cc", "commit", "worker_sha256", "processor"])
+        meta.writerow(["arch", "backend", "cpu", "kernel", "rust", "cc", "commit", "worker_sha256",
+                       "processor", "source_tree"])
         processor = dict(line.strip().split(":", 1) for line in
                          Path("/proc/cpuinfo").read_text().split("\n\n")[0].splitlines() if ":" in line)
         processor = {k.strip(): v.strip() for k, v in processor.items()}
@@ -96,9 +97,13 @@ def run(folder, repeats, chosen):
 
         def line(*args):
             return subprocess.check_output(args, text=True).splitlines()[0]
+        revision, tree = "archive", ""
+        if (ROOT / ".git").exists():
+            revision = line("git", "-C", ROOT, "rev-parse", "HEAD")
+            tree = line("git", "-C", ROOT, "rev-parse", "HEAD^{tree}")
         meta.writerow([arch, backend, cpu, platform.release(), line("rustc", "-V"),
-                       line(os.environ.get("CC", "cc"), "--version"), (line("git", "rev-parse", "HEAD") if (ROOT / '.git').exists() else 'archive'),
-                       hashlib.sha256(WORKER.read_bytes()).hexdigest(), name])
+                       line(os.environ.get("CC", "cc"), "--version"), revision,
+                       hashlib.sha256(WORKER.read_bytes()).hexdigest(), name, tree])
     with (folder / "trials.csv").open("w", newline="") as f, (folder / "summary.csv").open("w", newline="") as s:
         raw = csv.DictWriter(f, fieldnames=FIELDS, lineterminator="\n")
         raw.writeheader()

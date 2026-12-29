@@ -10,7 +10,7 @@
 use crate::{
     Backend, Error, Rgb, Sample, Stats, Transfer, Yuv420,
     gamma::{self, Tables},
-    kernels::Kernels,
+    kernels::{Kernels, OutputRows, Projector},
     matrix::Scaled,
 };
 use std::mem::swap;
@@ -320,15 +320,14 @@ fn write<O: Sample>(
     width: usize,
     height: usize,
     m: &Scaled,
+    projector: &Projector<O>,
 ) {
     let half = width.div_ceil(2);
     let (r, gb) = band.uv.split_at(half);
     let (g, b) = gb.split_at(half);
     let u = &mut dst.u.data[row * dst.u.stride..][..half];
     let v = &mut dst.v.data[row * dst.v.stride..][..half];
-    let gain = m.rows[0][0]
-        .wrapping_add(m.rows[0][1])
-        .wrapping_add(m.rows[0][2]);
+    let gain = m.luma_gain();
     let (y0, y1) = band.y.split_at(2 * half);
     let first = 2 * row * dst.y.stride;
     let out = &mut dst.y.data[first..];
@@ -347,7 +346,16 @@ fn write<O: Sample>(
         let y1 = &y1[..2 * full];
         let (r, g, b) = (&r[..full], &g[..full], &b[..full]);
         let (u, v) = (&mut u[..full], &mut v[..full]);
-        for i in 0..full {
+        let written = projector.write(
+            OutputRows {
+                residuals: [r, g, b],
+                gray: [y0, y1],
+                luma: [top, bottom],
+                chroma: [u, v],
+            },
+            m,
+        );
+        for i in written..full {
             let rgb = [r[i] as i32, g[i] as i32, b[i] as i32];
             u[i] = O::from_code(m.clip(m.project(1, rgb)));
             v[i] = O::from_code(m.clip(m.project(2, rgb)));
@@ -582,13 +590,16 @@ pub(crate) fn run<I: Sample, O: Sample>(
     };
     let mut rounds = predict(src, tables, backend, arithmetic)?;
     let mut pipeline = Pipeline::new(w, tables, backend, arithmetic)?;
+    let projector = Projector::new(backend);
     let threshold = 6 * w as u64 * rows as u64;
     let mut passes = 0;
     loop {
         pipeline.prepare(rounds)?;
         passes += 1;
         let sums = pipeline.sweep(src, rounds, 0, |row, band| {
-            write(&mut dst, band, row, src.width, src.height, &matrix)
+            write(
+                &mut dst, band, row, src.width, src.height, &matrix, &projector,
+            )
         });
         let selected = choose(sums, threshold, rounds);
         if selected == rounds {
@@ -605,6 +616,68 @@ pub(crate) fn run<I: Sample, O: Sample>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Hit every vector tail with both output types and arbitrary matrix
+    // coefficients. The residuals include both extrema of the signed type.
+    #[test]
+    fn projected_rows_match_wrapping_scalar_math_and_leave_padding_alone() {
+        fn check<O: Sample + Eq + std::fmt::Debug>(depth: u8) {
+            let mut state = 0x2468_ace1_u32;
+            let mut next = || {
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                state
+            };
+            for width in 1_usize..=65 {
+                let w = width.next_multiple_of(2);
+                let mut band = Band::new(w).unwrap();
+                for y in &mut band.y {
+                    *y = (next() >> 18) as u16;
+                }
+                for (i, c) in band.uv.iter_mut().enumerate() {
+                    *c = match i % 7 {
+                        0 => i16::MIN,
+                        2 => i16::MAX,
+                        _ => (next() >> 16) as i16,
+                    };
+                }
+                for shift in [14, 18] {
+                    let matrix = Scaled {
+                        rows: std::array::from_fn(|_| std::array::from_fn(|_| next() as i32)),
+                        shift,
+                        max: (1 << depth) - 1,
+                    };
+                    let emit = |backend| {
+                        let pad = O::from_code(0x55);
+                        let mut y = vec![pad; 2 * (w + 3)];
+                        let mut u = vec![pad; w / 2 + 2];
+                        let mut v = u.clone();
+                        let mut dst =
+                            Yuv420::planar(&mut y[1..], &mut u[1..], &mut v[1..], w + 3, depth);
+                        write(
+                            &mut dst,
+                            &band,
+                            0,
+                            width,
+                            2,
+                            &matrix,
+                            &Projector::new(backend),
+                        );
+                        assert_eq!(y[0], pad);
+                        assert!(y[1 + width..1 + w + 3].iter().all(|&x| x == pad));
+                        assert!(y[1 + w + 3 + width..].iter().all(|&x| x == pad));
+                        for plane in [&u, &v] {
+                            assert_eq!((plane[0], plane[1 + w / 2]), (pad, pad));
+                        }
+                        (y, u, v)
+                    };
+                    assert_eq!(emit(Backend::detect()), emit(Backend::Scalar));
+                }
+            }
+        }
+        check::<u8>(8);
+        check::<u16>(10);
+        check::<u16>(12);
+    }
 
     // Exercise every internal code and non-identical 2x2 neighborhoods.
     // The compact interpolation path is independent of both dense loops.

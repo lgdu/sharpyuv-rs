@@ -13,6 +13,7 @@ install -m 644 LICENSE NOTICE PATENTS "$dir/"
 install -m 644 target/release/libsharpyuv_c.a "$dir/lib/libsharpyuv.a"
 install -m 755 target/release/libsharpyuv_c.so "$dir/lib/libsharpyuv.so"
 (git rev-parse HEAD 2>/dev/null || echo unversioned) > "$dir/COMMIT"
+(git rev-parse 'HEAD^{tree}' 2>/dev/null || echo unversioned) > "$dir/SOURCE_TREE"
 cat > "$dir/lib/pkgconfig/libsharpyuv.pc" <<'PC'
 prefix=${pcfiledir}/../..
 libdir=${prefix}/lib

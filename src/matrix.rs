@@ -108,6 +108,12 @@ pub(crate) struct Scaled {
 
 impl Scaled {
     #[inline]
+    pub fn luma_gain(&self) -> i32 {
+        let [r, g, b, _] = self.rows[0];
+        r.wrapping_add(g).wrapping_add(b)
+    }
+
+    #[inline]
     pub fn project(&self, channel: usize, rgb: [i32; 3]) -> i32 {
         let [r, g, b, bias] = self.rows[channel];
         r.wrapping_mul(rgb[0])

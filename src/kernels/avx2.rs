@@ -105,3 +105,86 @@ pub(super) unsafe fn chroma(best: &mut [i16], target: &[i16], computed: &[i16]) 
     }
     super::chroma_scalar(&mut best[i..], &target[i..], &computed[i..]);
 }
+
+/// Project eight chroma cells and their two 16-pixel luma rows at a time.
+/// Use wrapping i32 math even when a custom matrix would fit narrower lanes.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn project<O: crate::Sample>(
+    rows: super::OutputRows<'_, O>,
+    m: &crate::matrix::Scaled,
+    cells: usize,
+) {
+    let super::OutputRows {
+        residuals: [r, g, b],
+        gray,
+        mut luma,
+        chroma: [u, v],
+    } = rows;
+    // SAFETY: Projector checked AVX2 and the complete eight-cell prefix.
+    // Each iteration reads 8 i16 values from each residual row and 16
+    // u16 values from each gray row. Sample is sealed to u8 and u16.
+    // Unaligned stores write exactly 8 or 16 samples of the chosen size.
+    unsafe {
+        let bytes = size_of::<O>() == 1;
+        let shift = _mm_cvtsi32_si128(i32::from(m.shift));
+        let max = _mm256_set1_epi16(m.max as i16);
+        let gain = _mm256_set1_epi32(m.luma_gain());
+        let coefficients = m.rows.map(|row| row.map(|x| _mm256_set1_epi32(x)));
+        let pack = |a: __m256i, b: __m256i| {
+            let a = _mm256_sra_epi32(a, shift);
+            let b = _mm256_sra_epi32(b, shift);
+            if bytes {
+                // The final unsigned byte pack expects signed words.
+                _mm256_packs_epi32(a, b)
+            } else {
+                _mm256_min_epu16(_mm256_packus_epi32(a, b), max)
+            }
+        };
+        let narrow = |y: __m256i| {
+            _mm_packus_epi16(_mm256_castsi256_si128(y), _mm256_extracti128_si256::<1>(y))
+        };
+        for i in (0..cells).step_by(8) {
+            let load =
+                |src: &[i16]| _mm256_cvtepi16_epi32(_mm_loadu_si128(src.as_ptr().add(i).cast()));
+            let (r, g, b) = (load(r), load(g), load(b));
+            let dot = |axis: usize| {
+                let [cr, cg, cb, bias] = coefficients[axis];
+                let rg = _mm256_add_epi32(_mm256_mullo_epi32(cr, r), _mm256_mullo_epi32(cg, g));
+                _mm256_add_epi32(rg, _mm256_add_epi32(_mm256_mullo_epi32(cb, b), bias))
+            };
+            // Packs operate within 128-bit lanes. Gather U and V into
+            // separate halves before storing the two planes.
+            let uv = _mm256_permute4x64_epi64::<0xd8>(pack(dot(1), dot(2)));
+            if bytes {
+                let uv = narrow(uv);
+                _mm_storel_epi64(u.as_mut_ptr().add(i).cast(), uv);
+                _mm_storel_epi64(v.as_mut_ptr().add(i).cast(), _mm_srli_si128::<8>(uv));
+            } else {
+                _mm_storeu_si128(u.as_mut_ptr().add(i).cast(), _mm256_castsi256_si128(uv));
+                _mm_storeu_si128(
+                    v.as_mut_ptr().add(i).cast(),
+                    _mm256_extracti128_si256::<1>(uv),
+                );
+            }
+            // Each chroma cell contributes the same base to four Y samples.
+            // Unpacking both sources in lane order makes pack restore raster order.
+            let base = dot(0);
+            let lo = _mm256_unpacklo_epi32(base, base);
+            let hi = _mm256_unpackhi_epi32(base, base);
+            for (src, dst) in gray.iter().zip(luma.iter_mut()) {
+                let y = _mm256_loadu_si256(src.as_ptr().add(2 * i).cast());
+                let a = _mm256_unpacklo_epi16(y, _mm256_setzero_si256());
+                let b = _mm256_unpackhi_epi16(y, _mm256_setzero_si256());
+                let out = pack(
+                    _mm256_add_epi32(lo, _mm256_mullo_epi32(gain, a)),
+                    _mm256_add_epi32(hi, _mm256_mullo_epi32(gain, b)),
+                );
+                if bytes {
+                    _mm_storeu_si128(dst.as_mut_ptr().add(2 * i).cast(), narrow(out));
+                } else {
+                    _mm256_storeu_si256(dst.as_mut_ptr().add(2 * i).cast(), out);
+                }
+            }
+        }
+    }
+}

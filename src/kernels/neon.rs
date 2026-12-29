@@ -75,3 +75,66 @@ pub(super) unsafe fn chroma(best: &mut [i16], target: &[i16], computed: &[i16]) 
     }
     super::chroma_scalar(&mut best[i..], &target[i..], &computed[i..]);
 }
+
+/// Eight 4:2:0 cells per iteration. Keep the signed matrix operations
+/// at 32 bits just like the scalar wrapping multiply and add operations.
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn project<O: crate::Sample>(
+    rows: super::OutputRows<'_, O>,
+    m: &crate::matrix::Scaled,
+    cells: usize,
+) {
+    let super::OutputRows {
+        residuals: [r, g, b],
+        gray,
+        mut luma,
+        chroma: [u, v],
+    } = rows;
+    // SAFETY: Projector verified NEON and the complete eight-cell prefix.
+    // Each iteration reads 8 residuals per plane and 16 gray samples per
+    // row. The sealed Sample type is u8 or u16, and each store covers
+    // exactly eight samples in one of the four disjoint output slices.
+    unsafe {
+        let gain = m.luma_gain();
+        let shift = vdupq_n_s32(-i32::from(m.shift));
+        let limit = vdupq_n_u16(m.max as u16);
+        let pack = |a: int32x4_t, b: int32x4_t| {
+            let lo = vqmovun_s32(vshlq_s32(a, shift));
+            vqmovun_high_s32(lo, vshlq_s32(b, shift))
+        };
+        let store = |dst: *mut O, samples: uint16x8_t| {
+            if size_of::<O>() == 1 {
+                vst1_u8(dst.cast(), vqmovn_u16(samples));
+            } else {
+                vst1q_u16(dst.cast(), vminq_u16(samples, limit));
+            }
+        };
+        for i in (0..cells).step_by(8) {
+            let load = |src: &[i16]| {
+                let x = vld1q_s16(src.as_ptr().add(i));
+                [vmovl_s16(vget_low_s16(x)), vmovl_high_s16(x)]
+            };
+            let (r, g, b) = (load(r), load(g), load(b));
+            let dot = |axis: usize, j: usize| {
+                let [cr, cg, cb, bias] = m.rows[axis];
+                let a = vmlaq_n_s32(vdupq_n_s32(bias), r[j], cr);
+                vmlaq_n_s32(vmlaq_n_s32(a, g[j], cg), b[j], cb)
+            };
+            store(u.as_mut_ptr().add(i), pack(dot(1, 0), dot(1, 1)));
+            store(v.as_mut_ptr().add(i), pack(dot(2, 0), dot(2, 1)));
+            for j in 0..2 {
+                let base = dot(0, j);
+                let lo = vzip1q_s32(base, base);
+                let hi = vzip2q_s32(base, base);
+                let x = 2 * i + 8 * j;
+                for (src, dst) in gray.iter().zip(luma.iter_mut()) {
+                    let y = vld1q_u16(src.as_ptr().add(x));
+                    let a = vreinterpretq_s32_u32(vmovl_u16(vget_low_u16(y)));
+                    let b = vreinterpretq_s32_u32(vmovl_high_u16(y));
+                    let out = pack(vmlaq_n_s32(lo, a, gain), vmlaq_n_s32(hi, b, gain));
+                    store(dst.as_mut_ptr().add(x), out);
+                }
+            }
+        }
+    }
+}

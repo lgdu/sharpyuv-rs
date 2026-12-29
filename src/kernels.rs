@@ -1,12 +1,55 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Block operations shared by the streaming pipeline. Dispatch only once per
 //! conversion. Use the scalar code for borders and incomplete vectors.
-use crate::Backend;
+use crate::{Backend, Sample, matrix::Scaled};
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod avx2;
 #[cfg(target_arch = "aarch64")]
 mod neon;
+
+/// Two visible luma rows share one row of R, G and B residuals. Only
+/// complete 2x2 cells enter an architecture-specific output kernel.
+pub(super) struct OutputRows<'a, O> {
+    pub residuals: [&'a [i16]; 3],
+    pub gray: [&'a [u16]; 2],
+    pub luma: [&'a mut [O]; 2],
+    pub chroma: [&'a mut [O]; 2],
+}
+
+type Project<O> = unsafe fn(OutputRows<'_, O>, &Scaled, usize);
+
+pub(super) struct Projector<O>(Option<Project<O>>);
+
+impl<O: Sample> Projector<O> {
+    pub fn new(backend: Backend) -> Self {
+        Self(match backend {
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            Backend::Avx2 if Backend::detect() == backend => Some(avx2::project::<O>),
+            #[cfg(target_arch = "aarch64")]
+            Backend::Neon if Backend::detect() == backend => Some(neon::project::<O>),
+            _ => None,
+        })
+    }
+
+    /// Return the number of chroma samples written. The caller handles
+    /// incomplete vectors and the possibly unpaired last row or column.
+    #[inline]
+    pub fn write(&self, rows: OutputRows<'_, O>, matrix: &Scaled) -> usize {
+        let Some(project) = self.0 else { return 0 };
+        let cells = rows.chroma[0].len() / 8 * 8;
+        if cells != 0 {
+            assert!(rows.chroma[1].len() >= cells);
+            assert!(rows.residuals.iter().all(|r| r.len() >= cells));
+            assert!(rows.gray.iter().all(|r| r.len() / 2 >= cells));
+            assert!(rows.luma.iter().all(|r| r.len() / 2 >= cells));
+            // SAFETY: new selected a supported CPU kernel. Each input
+            // and disjoint output holds the full prefix checked above.
+            unsafe { project(rows, matrix, cells) };
+        }
+        cells
+    }
+}
 
 type Filter = unsafe fn(&[i16], &[i16], &[u16], &mut [u16], i32);
 
