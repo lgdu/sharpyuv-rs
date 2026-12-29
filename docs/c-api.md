@@ -12,7 +12,7 @@ cc -std=c11 tools/c_client.c $(pkg-config --cflags --libs libsharpyuv) -o target
 LD_LIBRARY_PATH="$sdk/lib" target/client > target/output.bin
 ```
 
-The archive contains the include directory, `libsharpyuv.so`, `libsharpyuv.a`, a relocatable pkg-config file, the source revision and license notices. For a static link on the tested Linux targets use the archive followed by `-lpthread -lm -ldl`. A compiler and pkg-config are only needed to build the example above. On a different libc or an older Linux system, rebuild from source. Use the application-local library path to avoid changing system packages.
+The archive contains the include directory, `libsharpyuv.so`, `libsharpyuv.a`, a relocatable pkg-config file, license notices and the checkout's `COMMIT` and `SOURCE_TREE` identifiers. For a static link on the tested Linux targets use the archive followed by `-lpthread -lm -ldl`. A compiler and pkg-config are only needed to build the example above. On a different libc or an older Linux system, rebuild from source. Use the application-local library path to avoid changing system packages.
 
 ## Buffer contract
 

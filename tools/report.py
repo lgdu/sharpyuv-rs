@@ -206,7 +206,7 @@ def render(root):
                   "| CPU | Group | Faster | Before / after | Time saved | Peak RSS saved |",
                   "|---|---|---:|---:|---:|---:|"]
         for arch, rows in comparisons.items():
-            for group_name, subset in groups:
+            for group_name, subset in [*groups, ("All inputs", bench.SAMPLES)]:
                 items = [rows[s[0]] for s in subset]
                 time = geometric_mean(float(r["after_ms"]) / float(r["before_ms"]) for r in items)
                 memory = geometric_mean(int(r["after_kib"]) / int(r["before_kib"]) for r in items)
@@ -215,9 +215,9 @@ def render(root):
                              f"| {100*(1-time):.1f}% | {100*(1-memory):.1f}% |")
         pages += [""]
         for arch, rows in comparisons.items():
-            slower = [f"{name} ({-float(r['time_saved_pct']):.1f}% longer)" for name, r in rows.items()
+            slower = [f"`{name}` ({-float(r['time_saved_pct']):.1f}% longer)" for name, r in rows.items()
                       if float(r["time_saved_pct"]) < 0]
-            note = ("The following inputs took longer in this run — " + ", ".join(slower)
+            note = ("The 12-round median increased for " + ", ".join(slower)
                     if slower else "No input was slower")
             pages += [f"**{arch}** · [Workers]({arch}/paired-host.csv) · "
                       f"[Per-input comparison]({arch}/paired-summary.csv) · "

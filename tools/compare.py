@@ -52,6 +52,7 @@ def build(root):
               "small": bench.SMALL, "hdr": bench.STANDARD[10:]}
     lists = {k: [r[0] for r in rs] for k, rs in groups.items()}
     lists["srgb"] = lists["photos"] + lists["large"] + lists["small"]
+    lists["all"] = lists["srgb"] + lists["hdr"]
     data = json.dumps([platforms, labels, lists], ensure_ascii=False).replace("<", "\\u003c")
     return Path(__file__).with_name("compare.html").read_text().replace("/*BENCH_DATA*/", data)
 

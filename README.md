@@ -15,12 +15,12 @@ One logical CPU, compared with the SIMD-enabled [SharpYUV 0.4.2](https://github.
 
 | Public photos · 26 inputs | Speedup | Less time | Lower peak RSS |
 |---|---:|---:|---:|
-| x86-64 · AVX2 | 4.64× | 78.5% | 41.4% |
-| ARM64 · NEON | 5.37× | 81.4% | 38.4% |
+| x86-64 · AVX2 | 5.69× | 82.4% | 41.3% |
+| ARM64 · NEON | 5.85× | 82.9% | 38.4% |
 
 Two WebP Gallery images and all 24 Kodak photos, weighted equally by geometric mean. Peak RSS includes the input and output. The [full 40-input report](docs/results/README.md) also covers thumbnails, high bit depths, 48 MP synthetic data, PQ and HLG. Those numbers describe standalone conversion.
 
-In [alternating tests against the previous Rust version](docs/results/README.md#change-from-the-previous-rust-implementation), all 26 photos converted faster. Time fell 41.6% on x86-64 and 47.6% on ARM64. Process peak RSS increased 3.9% and 2.7% respectively.
+In [alternating tests against the previous Rust version](docs/results/README.md#change-from-the-previous-rust-implementation), time fell 51.1% on x86-64 and 51.8% on ARM64 across the 26 photos. Process peak RSS rose by 4.1% and 2.7% respectively.
 
 On both platforms, Rust scalar and SIMD matched every Y, U and V sample in 5,632 test images for each corresponding native and scalar C build. [Why the reference build matters](docs/validation.md#why-the-reference-platform-matters).
 

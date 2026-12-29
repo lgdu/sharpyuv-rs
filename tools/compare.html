@@ -78,7 +78,7 @@ footer{margin-top:23px;font-size:13px}footer p{margin-top:6px;max-width:1000px}
 <script>
 const [data,names,groups]=/*BENCH_DATA*/;
 const platforms=Object.keys(data);
-const labels={srgb:'sRGB 总览',photos:'公开照片',large:'大图与高位深',small:'缩略图',hdr:'PQ 与 HLG'};
+const labels={photos:'公开照片',large:'大图与高位深',small:'缩略图',hdr:'PQ 与 HLG',srgb:'sRGB 总览',all:'全部样本'};
 const titles={x86_64:'x86-64 · AVX2',aarch64:'ARM64 · NEON'};
 const $=id=>document.getElementById(id);
 const tint=a=>a==='x86_64'?'b':'g';
@@ -111,6 +111,7 @@ function cards(){
       '</div><div class="sep"></div><small>'+note+'</small></section>';
   }).join('');
   $('note').textContent=labels[mode]+' · '+list.length+' 组 · '+({
+    all:'38 组 sRGB 和 2 组 HDR。每组权重相等，合成图与实拍照片分别列在各自分组中。',
     hdr:'这两组是合成测试。传递函数查表省去了大量幂运算，收益不能直接套用到整套编解码流程。',
     small:'小图的进程固定开销占比较高，峰值内存容易受到页面分配的影响。',
     srgb:'26 张公开照片、8 张大尺寸或高位深合成图和 4 张缩略图。HDR 单独统计。',

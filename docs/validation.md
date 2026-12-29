@@ -23,13 +23,13 @@ bash tools/sdk.sh
 - [verify.sh](../tools/verify.sh) runs Rust tests, regenerates the sRGB knots and compares each plane with upstream. It also runs [extended.sh](../tools/extended.sh) with a second reference built with SIMD off.
 - [measure.sh](../tools/measure.sh) retrieves and verifies public fixtures. For a quick synthetic run after verification use `python3 tools/bench.py --only noise gradient`. Use `--output` to keep a partial run separate.
 - All generated inputs, binaries and CSV files stay below `target/` by default. Set `REF_DIR` to an absolute scratch directory to relocate the reference and images. The SDK is optional.
-- `python3 tools/report.py --check` audits the checked-in results without downloading anything. To rebuild the report from new runs, copy each platform's complete `target/report/*.csv` to separate `x86_64/` and `aarch64/` folders under one directory, then run `python3 tools/report.py --root /path/to/directory`. The two source revisions must match.
+- `python3 tools/report.py --check` audits the checked-in results without downloading anything. To rebuild the report from new runs, copy each platform's complete `target/report/*.csv` to separate `x86_64/` and `aarch64/` folders under one directory, then run `python3 tools/report.py --root /path/to/directory`. The two clean checkouts must have the same Git tree. Separate runner snapshots can have different commit IDs when their complete file trees match.
 
 Use `python3 tools/compare.py > target/results.html` for an offline Chinese viewer with group filters, per-input results, sortable ratios and all 12 measured times. Choose the previous Rust revision or upstream C as the reference. The viewer embeds the verified numbers and makes no network requests.
 
 ## Compare two Rust revisions
 
-The paired run compares the earlier [`6e121ca`](https://github.com/lgdu/sharpyuv-rs/commit/6e121ca49e25fa39c33b83cb137fb5e01166db04) implementation with `499fc895112f1f80bdffa69c14e8cf5f7c61b51a`. The Rust library sources were unchanged between `6e121ca` and `f590b02`. Use the same Rust toolchain, compiler flags and C reference for both. After the full verification and measurement commands above, run these commands from the new checkout with its Git history available.
+The paired run compares the earlier [`6e121ca`](https://github.com/lgdu/sharpyuv-rs/commit/6e121ca49e25fa39c33b83cb137fb5e01166db04) implementation with `1dbefef45cacd2345425bd654d6a82ecc9f2f7a6`. The Rust library sources were unchanged between `6e121ca` and `f590b02`. Use the same Rust toolchain, compiler flags and C reference for both. After the full verification and measurement commands above, run these commands from the new checkout with its Git history available.
 
 ```sh
 old=$(mktemp -d)
@@ -43,7 +43,7 @@ python3 tools/latency.py "$old/target/oracle"
 
 Use `--only gallery5 gradient --output target/quick-pair` for a smoke test. For a full report, copy all three `paired-*.csv` files alongside each platform's regular results. The report checks that the candidate binary matches the one in the corresponding C comparison, then verifies trial order, outputs, convergence, medians and peak RSS.
 
-The x86-64 icon result was sensitive to scheduling. A separate check used `--only icon32 --repeats 240 --output target/report/icon32-recheck`. Copy that subdirectory as well to include the check in a regenerated report. The primary 12-trial data remain unchanged.
+For short calls, a few outliers can move the 12-trial median. A separate x86-64 check used `--only icon32 --repeats 240 --output target/report/icon32-recheck`. Copy that subdirectory as well to include the check in a regenerated report. The primary 12-trial data remain unchanged. To isolate vectorized output, use `499fc895112f1f80bdffa69c14e8cf5f7c61b51a` for the old worker and a separate output directory.
 
 ## Exact comparisons
 
@@ -89,6 +89,8 @@ The x86-64 run used a native AMD EPYC cloud workspace. The ARM64 run used a sepa
 ## Implementation and memory
 
 The [streaming engine](../src/engine.rs) keeps two luma rows per band. The upper chroma neighbor already contains the current refinement, while the lower neighbor still holds the previous round. The last stage only needs the preceding chroma row. Stages are allocated on demand and reused across sweeps.
+
+The [AVX2](../src/kernels/avx2.rs) and [NEON](../src/kernels/neon.rs) output kernels apply the color matrix to eight chroma cells at a time. Each cell supplies the same chroma contribution to four luma samples. They preserve wrapping 32-bit matrix arithmetic, the configured shift and final clipping. The scalar code handles the incomplete vector, odd column and odd row. A dedicated test compares widths 1 through 65, including offset slices, row padding, extreme signed residuals, arbitrary coefficients, both shifts and all output depths.
 
 For an even-rounded width `w` and a maximum of `r` prepared refinement stages, the main scratch payload is **(36 + 14 × r) × w bytes**. One incoming band and each stage cost 14 bytes per padded column. RGB and residuals use 19 more, and the preceding chroma row uses 3. With two to four stages, that gives 64, 78 or 92 bytes per padded column, down from 103. At width 8,000 the main buffers take 512,000 to 736,000 bytes. This excludes transfer tables, metadata, stack space and allocator rounding.
 
