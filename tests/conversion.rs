@@ -231,6 +231,48 @@ fn native_and_scalar_agree_on_vector_boundaries() {
 }
 
 #[test]
+fn strided_channels_end_at_the_last_visible_sample() {
+    // Both sides of the compact/dense table threshold, plus incomplete
+    // output blocks and very narrow images. Gaps contain invalid codes.
+    for (w, h) in [(1usize, 2049usize), (89, 23), (64, 32), (67, 35)] {
+        let plane = w.div_ceil(2) * h.div_ceil(2);
+        let convert_input = |src: Rgb<'_, u16>| {
+            let mut output = vec![0u8; w * h + 2 * plane];
+            let (y, uv) = output.split_at_mut(w * h);
+            let (u, v) = uv.split_at_mut(plane);
+            let stats = convert(src, Yuv420::planar(y, u, v, w, 8), Options::default()).unwrap();
+            (output, stats)
+        };
+        let values: [Vec<u16>; 3] = std::array::from_fn(|channel| {
+            (0..w * h)
+                .map(|i| ((i * 277 + i / 3 + channel * 379) & 1023) as u16)
+                .collect()
+        });
+        let expected = convert_input(Rgb::planar(&values[0], &values[1], &values[2], w, h, 10));
+        for step in [1, 2, 3, 4, 7] {
+            let width = (w - 1) * step + 1;
+            let stride = width + 7;
+            let data = values.each_ref().map(|channel| {
+                let mut buf = vec![u16::MAX; (h - 1) * stride + width];
+                for (i, &code) in channel.iter().enumerate() {
+                    buf[i / w * stride + (i % w) * step] = code;
+                }
+                buf
+            });
+            let input = Rgb {
+                channels: data.each_ref().map(Vec::as_slice),
+                width: w,
+                height: h,
+                depth: 10,
+                step,
+                stride,
+            };
+            assert_eq!(convert_input(input), expected, "step {step}, width {w}");
+        }
+    }
+}
+
+#[test]
 fn unavailable_backend_is_not_silently_ignored() {
     let mut y = [0u8; 9];
     let mut u = [0u8; 4];

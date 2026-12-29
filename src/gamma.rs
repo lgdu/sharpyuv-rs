@@ -49,8 +49,12 @@ impl Transfer {
     ];
 }
 
-/// Cache only used combinations. The forward table doubles as the domain
-/// bound for the inverse table because all luminance weights are positive.
+/// The usual linear-light domain fits in a u16. Linear and SMPTE 428
+/// instead use their own, respectively smaller and larger, domains.
+pub(crate) const LEVELS: usize = 1 << 16;
+
+/// Cache only used combinations. All luminance weights are positive, so
+/// the maximum forward entry bounds the reachable inverse domain.
 pub(crate) struct Tables {
     pub linear: Vec<i32>,
     pub gamma: Vec<u16>,
@@ -78,11 +82,21 @@ pub(crate) fn tables(t: Transfer, bits: u8) -> Result<&'static Tables, Error> {
         .map_err(|_| Error::Allocation)?;
     if curve == Transfer::Srgb {
         linear.extend((0..=max).map(|v| srgb_linear(v, bits)));
-        let end = linear[max] as usize;
+        // Complete the last interval too. The engine can now index by a
+        // full u16, and the hot loop needs no variable-length bounds test.
         gamma
-            .try_reserve_exact(end + 1)
+            .try_reserve_exact(LEVELS)
             .map_err(|_| Error::Allocation)?;
-        gamma.extend((0..=end).map(|v| srgb_gamma(v, bits)));
+        gamma.resize(LEVELS, 0);
+        let drop = 16 - bits;
+        for (row, pair) in gamma.chunks_exact_mut(128).zip(SRGB_INVERSE.windows(2)) {
+            // Upstream truncates each knot BEFORE interpolating.
+            let a = pair[0] >> drop;
+            let slope = (pair[1] >> drop) - a;
+            for (i, value) in row.iter_mut().enumerate() {
+                *value = (a + ((slope * i as i32 + 64) >> 7)) as u16;
+            }
+        }
     } else if curve == Transfer::Linear {
         linear.extend(0..=max as i32);
         gamma
@@ -107,7 +121,7 @@ include!("knots.rs");
 // For thumbnails the original two small sets of knots are cheaper than
 // materializing a dense inverse table on the first conversion.
 #[inline(always)]
-pub(crate) fn srgb_linear(code: usize, bits: u8) -> i32 {
+pub(crate) const fn srgb_linear(code: usize, bits: u8) -> i32 {
     interp(&SRGB_FORWARD, code, bits - 10, 0)
 }
 
@@ -117,7 +131,7 @@ pub(crate) fn srgb_gamma(code: usize, bits: u8) -> u16 {
 }
 
 #[inline(always)]
-fn interp(table: &[i32], sample: usize, bits: u8, drop: u8) -> i32 {
+const fn interp(table: &[i32], sample: usize, bits: u8, drop: u8) -> i32 {
     let i = sample >> bits;
     let a = table[i] >> drop;
     if bits == 0 {

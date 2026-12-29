@@ -43,6 +43,7 @@ impl Band {
 #[derive(Clone, Copy)]
 enum Mapping {
     Dense(&'static Tables),
+    Srgb8(&'static [u16; gamma::LEVELS]),
     Knots(u8),
 }
 
@@ -64,9 +65,47 @@ fn gray(r: i32, g: i32, b: i32) -> i32 {
     g + ((13933 * (r - g) + 4732 * (b - g) + 32768) >> 16)
 }
 
+// One load supplies both the linear value (low word) and its contribution
+// to the Q16 luma dot product (high word). At 8-bit sRGB input precision
+// this costs 24 KiB of read-only data, independent of the image size.
+static SRGB8: [[u64; 1024]; 3] = {
+    let mut lut = [[0; 1024]; 3];
+    let mut i = 0;
+    while i < 1024 {
+        let x = gamma::srgb_linear(i, 10) as u64;
+        lut[0][i] = x | ((x * 13933) << 32);
+        lut[1][i] = x | ((x * 46871) << 32);
+        lut[2][i] = x | ((x * 4732 + 32768) << 32);
+        i += 1;
+    }
+    lut
+};
+
 // Decode each sample once for both the linear luma and the 2x2 mean.
 fn measure(rgb: &[u16], y: &mut [u16], uv: &mut [i16], tables: Mapping) {
     match tables {
+        Mapping::Srgb8(gamma) => measure_blocks(
+            rgb,
+            y,
+            uv,
+            |channel, v| SRGB8[channel][v as usize & 1023],
+            // The low words sum to at most 3*65535. The weights sum to
+            // 65536, so the rounded dot product fits in the high word.
+            |r, g, b| gamma[((r + g + b) >> 48) as usize],
+            |[a, b, c, d]| {
+                let sum = a as u32 + b as u32 + c as u32 + d as u32;
+                gamma[((sum + 2) >> 2) as u16 as usize] as i32
+            },
+        ),
+        Mapping::Dense(t) if t.gamma.len() == gamma::LEVELS => {
+            let inverse = t.gamma.as_slice().try_into().unwrap();
+            match t.linear.len() {
+                1024 => measure_dense::<1024>(rgb, y, uv, &t.linear, inverse),
+                4096 => measure_dense::<4096>(rgb, y, uv, &t.linear, inverse),
+                16384 => measure_dense::<16384>(rgb, y, uv, &t.linear, inverse),
+                _ => unreachable!("unsupported working precision"),
+            }
+        }
         Mapping::Dense(t) => measure_with(
             rgb,
             y,
@@ -93,6 +132,26 @@ fn measure(rgb: &[u16], y: &mut [u16], uv: &mut [i16], tables: Mapping) {
     }
 }
 
+// Imported samples and interpolated samples are both clipped to N-1.
+// Encoding this range in the slice types avoids a branch at every lookup.
+#[inline(always)]
+fn measure_dense<const N: usize>(
+    rgb: &[u16],
+    y: &mut [u16],
+    uv: &mut [i16],
+    linear: &[i32],
+    gamma: &[u16; gamma::LEVELS],
+) {
+    let linear: &[i32; N] = linear.try_into().unwrap();
+    measure_with(
+        rgb,
+        y,
+        uv,
+        |v| linear[v as usize & (N - 1)],
+        |v| gamma[v as u16 as usize],
+    );
+}
+
 #[inline(always)]
 fn measure_with(
     rgb: &[u16],
@@ -101,37 +160,95 @@ fn measure_with(
     linear: impl Fn(u16) -> i32,
     gamma: impl Fn(i32) -> u16,
 ) {
+    measure_blocks(
+        rgb,
+        y,
+        uv,
+        |_, v| linear(v),
+        |r, g, b| gamma(gray(r, g, b)),
+        |[a, b, c, d]| gamma((a + b + c + d + 2) >> 2) as i32,
+    );
+}
+
+#[inline(always)]
+fn measure_blocks<T: Copy>(
+    rgb: &[u16],
+    y: &mut [u16],
+    uv: &mut [i16],
+    decode: impl Fn(usize, u16) -> T,
+    luma: impl Fn(T, T, T) -> u16,
+    mean: impl Fn([T; 4]) -> i32,
+) {
     let w = y.len() / 2;
     let half = w / 2;
     let (top, bottom) = rgb.split_at(3 * w);
+    let (tr, top) = top.split_at(w);
+    let (tg, tb) = top.split_at(w);
+    let (br, bottom) = bottom.split_at(w);
+    let (bg, bb) = bottom.split_at(w);
+    let bb = &bb[..w];
     let (top_y, bottom_y) = y.split_at_mut(w);
+    let bottom_y = &mut bottom_y[..w];
     let (r_uv, gb_uv) = uv.split_at_mut(half);
     let (g_uv, b_uv) = gb_uv.split_at_mut(half);
+    let b_uv = &mut b_uv[..half];
     for i in 0..half {
         let x = i * 2;
-        let block = |p: usize| {
-            let x = x + p;
+        let block = |channel, a: &[u16], b: &[u16]| {
             [
-                linear(top[x]),
-                linear(top[x + 1]),
-                linear(bottom[x]),
-                linear(bottom[x + 1]),
+                decode(channel, a[x]),
+                decode(channel, a[x + 1]),
+                decode(channel, b[x]),
+                decode(channel, b[x + 1]),
             ]
         };
-        let r = block(0);
-        let g = block(w);
-        let b = block(2 * w);
-        let luma = |j: usize| gamma(gray(r[j], g[j], b[j]));
+        let r = block(0, tr, br);
+        let g = block(1, tg, bg);
+        let b = block(2, tb, bb);
+        let luma = |j: usize| luma(r[j], g[j], b[j]);
         top_y[x] = luma(0);
         top_y[x + 1] = luma(1);
         bottom_y[x] = luma(2);
         bottom_y[x + 1] = luma(3);
-        let mean = |v: [i32; 4]| gamma((v[0] + v[1] + v[2] + v[3] + 2) >> 2) as i32;
         let (r, g, b) = (mean(r), mean(g), mean(b));
         let m = gray(r, g, b);
         r_uv[i] = (r - m) as i16;
         g_uv[i] = (g - m) as i16;
         b_uv[i] = (b - m) as i16;
+    }
+}
+
+// Unit stride, RGB and RGBA are common enough to let the compiler
+// specialize their deinterleaving loops. The final sample can be the
+// last element of the slice, even when STEP is greater than one.
+#[inline]
+fn unpack<I: Sample>(dst: &mut [u16], src: &[I], step: usize, depth: u8) {
+    #[inline(always)]
+    fn fixed<const STEP: usize, I: Sample>(dst: &mut [u16], src: &[I], depth: u8) {
+        let (last, body) = dst.split_last_mut().unwrap();
+        let (pixels, tail) = src.split_at(body.len() * STEP);
+        let expand = |v: I| {
+            if depth == 16 {
+                v.into() >> 2
+            } else {
+                v.into() << 2
+            }
+        };
+        for (out, pixel) in body.iter_mut().zip(pixels.chunks_exact(STEP)) {
+            *out = expand(pixel[0]);
+        }
+        *last = expand(tail[0]);
+    }
+    match step {
+        1 => fixed::<1, _>(dst, src, depth),
+        3 => fixed::<3, _>(dst, src, depth),
+        4 => fixed::<4, _>(dst, src, depth),
+        _ => {
+            for (x, out) in dst.iter_mut().enumerate() {
+                let code = src[x * step].into();
+                *out = if depth == 16 { code >> 2 } else { code << 2 };
+            }
+        }
     }
 }
 
@@ -142,15 +259,12 @@ impl Work {
             let offset = (row * 2 + dy).min(src.height - 1) * src.stride;
             let dst = &mut self.rgb[dy * 3 * w..][..3 * w];
             for (channel, plane) in src.channels.iter().zip(dst.chunks_exact_mut(w)) {
-                let from = &channel[offset..];
-                for (x, v) in plane[..src.width].iter_mut().enumerate() {
-                    let code = from[x * src.step].into();
-                    *v = if src.depth == 16 {
-                        code >> 2
-                    } else {
-                        code << 2
-                    };
-                }
+                unpack(
+                    &mut plane[..src.width],
+                    &channel[offset..],
+                    src.step,
+                    src.depth,
+                );
                 if src.width != w {
                     plane[w - 1] = plane[w - 2];
                 }
@@ -171,10 +285,10 @@ impl Work {
         band.uv.copy_from_slice(&band.target_uv);
     }
 
-    fn refine(&mut self, band: &mut Band, prev: Option<&Band>, next: Option<&Band>) -> u64 {
+    fn refine(&mut self, band: &mut Band, prev: Option<&[i16]>, next: Option<&[i16]>) -> u64 {
         let w = self.w;
         for (dy, adj) in [prev, next].into_iter().enumerate() {
-            let neighbor = &adj.unwrap_or(band).uv;
+            let neighbor = adj.unwrap_or(&band.uv);
             let gray = &band.y[dy * w..][..w];
             let dst = &mut self.rgb[dy * 3 * w..][..3 * w];
             for ((cur, nearby), dest) in band
@@ -214,24 +328,45 @@ fn write<O: Sample>(
     let first = 2 * row * dst.y.stride;
     let out = &mut dst.y.data[first..];
     let second = 2 * row + 1 < height;
-    for i in 0..half {
+    // Keep the full 2x2 blocks free of all edge tests. The right and
+    // bottom edges still write only visible samples, including for 1x1.
+    let full = if second { width / 2 } else { 0 };
+    let project = |base: i32, value: u16| {
+        O::from_code(m.clip(base.wrapping_add(gain.wrapping_mul(i32::from(value)))))
+    };
+    if second {
+        let (top, bottom) = out.split_at_mut(dst.y.stride);
+        let top = &mut top[..2 * full];
+        let bottom = &mut bottom[..2 * full];
+        let y0 = &y0[..2 * full];
+        let y1 = &y1[..2 * full];
+        let (r, g, b) = (&r[..full], &g[..full], &b[..full]);
+        let (u, v) = (&mut u[..full], &mut v[..full]);
+        for i in 0..full {
+            let rgb = [r[i] as i32, g[i] as i32, b[i] as i32];
+            u[i] = O::from_code(m.clip(m.project(1, rgb)));
+            v[i] = O::from_code(m.clip(m.project(2, rgb)));
+            let base = m.project(0, rgb);
+            let x = 2 * i;
+            top[x] = project(base, y0[x]);
+            top[x + 1] = project(base, y0[x + 1]);
+            bottom[x] = project(base, y1[x]);
+            bottom[x + 1] = project(base, y1[x + 1]);
+        }
+    }
+    for i in full..half {
         let rgb = [r[i] as i32, g[i] as i32, b[i] as i32];
         u[i] = O::from_code(m.clip(m.project(1, rgb)));
         v[i] = O::from_code(m.clip(m.project(2, rgb)));
-        // The same chroma and matrix offset apply to all four Y samples.
         let base = m.project(0, rgb);
-        let project =
-            |v: u16| O::from_code(m.clip(base.wrapping_add(gain.wrapping_mul(i32::from(v)))));
         let x = 2 * i;
-        out[x] = project(y0[x]);
+        out[x] = project(base, y0[x]);
         if x + 1 < width {
-            out[x + 1] = project(y0[x + 1]);
+            out[x + 1] = project(base, y0[x + 1]);
         }
         if second {
-            out[dst.y.stride + x] = project(y1[x]);
-            if x + 1 < width {
-                out[dst.y.stride + x + 1] = project(y1[x + 1]);
-            }
+            // Only the single unpaired column can reach here with two rows.
+            out[dst.y.stride + x] = project(base, y1[x]);
         }
     }
 }
@@ -251,8 +386,9 @@ fn choose(sums: [u64; 4], limit: u64, rounds: usize) -> usize {
 
 struct Pipeline {
     work: Work,
-    stages: [Band; 5],
+    stages: [Band; 4],
     incoming: Band,
+    previous_uv: Vec<i16>,
 }
 
 impl Pipeline {
@@ -262,15 +398,12 @@ impl Pipeline {
         backend: Backend,
         arithmetic: crate::Arithmetic,
     ) -> Result<Self, Error> {
-        let mut stages: [Band; 5] = Default::default();
-        for slot in &mut stages {
-            *slot = Band::new(w)?;
-        }
         Ok(Self {
             work: Work {
                 w,
                 max: match tables {
                     Mapping::Dense(t) => t.linear.len() as i32 - 1,
+                    Mapping::Srgb8(_) => 1023,
                     Mapping::Knots(bits) => (1 << bits) - 1,
                 },
                 kernels: Kernels::new(backend, arithmetic),
@@ -279,9 +412,21 @@ impl Pipeline {
                 y: zeros(2 * w)?,
                 uv: zeros(3 * w / 2)?,
             },
-            stages,
+            stages: Default::default(),
             incoming: Band::new(w)?,
+            previous_uv: zeros(3 * w / 2)?,
         })
+    }
+
+    // Allocate only active stages. A convergence replay may require more
+    // stages, but the final stage's upper neighbor only ever needs chroma.
+    fn prepare(&mut self, rounds: usize) -> Result<(), Error> {
+        for stage in &mut self.stages[..rounds] {
+            if stage.y.is_empty() {
+                *stage = Band::new(self.work.w)?;
+            }
+        }
+        Ok(())
     }
 
     fn sweep<I: Sample>(
@@ -295,7 +440,9 @@ impl Pipeline {
             work,
             stages,
             incoming,
+            previous_uv,
         } = self;
+        let stages = &mut stages[..rounds];
         let rows = src.height.div_ceil(2);
         let mut sums = [0_u64; 4];
         // Flush one row per stage after the last input row.
@@ -308,8 +455,11 @@ impl Pipeline {
                 let slot = &mut head[i];
                 if tick > i {
                     let row = tick - i - 1;
-                    let above = (row > 0).then_some(&tail[0]);
-                    let below = (row + 1 < rows).then_some(&*incoming);
+                    let prev = tail
+                        .first()
+                        .map_or(previous_uv.as_slice(), |band| band.uv.as_slice());
+                    let above = (row > 0).then_some(prev);
+                    let below = (row + 1 < rows).then_some(incoming.uv.as_slice());
                     let residual = work.refine(slot, above, below);
                     if row >= trim && row + trim < rows {
                         sums[i] += residual;
@@ -319,7 +469,7 @@ impl Pipeline {
             }
             if tick >= rounds {
                 emit(tick - rounds, incoming);
-                swap(&mut stages[rounds], incoming);
+                swap(previous_uv, &mut incoming.uv);
             }
         }
         sums
@@ -373,6 +523,7 @@ fn sample<I: Sample>(
     // Do not count the artificial top and bottom boundaries of tall previews.
     let trim = if height >= 12 { 2 } else { 0 };
     let mut preview = Pipeline::new(w, tables, backend, arithmetic)?;
+    preview.prepare(4)?;
     let mut sums = [0; 4];
     let positions = if count == 5 {
         [(0, 2), (1, 4), (2, 0), (3, 3), (4, 1)]
@@ -411,8 +562,16 @@ pub(crate) fn run<I: Sample, O: Sample>(
     let w = src.width.next_multiple_of(2);
     let rows = src.height.div_ceil(2);
     let bits = (src.depth + 2).min(14);
-    let tables = if transfer == Transfer::Srgb && src.width.saturating_mul(src.height) < 16 * 1024 {
+    let tables = if transfer == Transfer::Srgb && src.width.saturating_mul(src.height) < 2048 {
         Mapping::Knots(bits)
+    } else if transfer == Transfer::Srgb && bits == 10 {
+        Mapping::Srgb8(
+            gamma::tables(transfer, bits)?
+                .gamma
+                .as_slice()
+                .try_into()
+                .unwrap(),
+        )
     } else {
         Mapping::Dense(gamma::tables(transfer, bits)?)
     };
@@ -421,6 +580,7 @@ pub(crate) fn run<I: Sample, O: Sample>(
     let threshold = 6 * w as u64 * rows as u64;
     let mut passes = 0;
     loop {
+        pipeline.prepare(rounds)?;
         passes += 1;
         let sums = pipeline.sweep(src, rounds, 0, |row, band| {
             write(&mut dst, band, row, src.width, src.height, &matrix)
@@ -434,5 +594,64 @@ pub(crate) fn run<I: Sample, O: Sample>(
             });
         }
         rounds = selected;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Exercise every internal code and non-identical 2x2 neighborhoods.
+    // The compact interpolation path is independent of both dense loops.
+    #[test]
+    fn dense_srgb_matches_knot_interpolation() {
+        for bits in [10, 12, 14] {
+            let w = 1usize << bits;
+            let rgb: Vec<_> = (0..6 * w)
+                .map(|i| ((i * 719 + (i / w) * 431) % w) as u16)
+                .collect();
+            let convert = |mapping| {
+                let mut y = vec![0; 2 * w];
+                let mut uv = vec![0; 3 * w / 2];
+                measure(&rgb, &mut y, &mut uv, mapping);
+                (y, uv)
+            };
+            let reference = convert(Mapping::Knots(bits));
+            let t = gamma::tables(Transfer::Srgb, bits).unwrap();
+            assert_eq!(convert(Mapping::Dense(t)), reference);
+            if bits == 10 {
+                let gamma = t.gamma.as_slice().try_into().unwrap();
+                assert_eq!(convert(Mapping::Srgb8(gamma)), reference);
+            }
+        }
+    }
+
+    #[test]
+    fn replay_resizes_the_pipeline_without_using_stale_neighbors() {
+        let rgb: Vec<_> = (0..3 * 65 * 37).map(|i| (i * 139 + i / 17) as u8).collect();
+        let src = Rgb::packed(&rgb, 65, 37, 8).unwrap();
+        let new = || {
+            Pipeline::new(
+                66,
+                Mapping::Knots(10),
+                Backend::Scalar,
+                crate::Arithmetic::Native,
+            )
+            .unwrap()
+        };
+        let run = |pipeline: &mut Pipeline, rounds| {
+            pipeline.prepare(rounds).unwrap();
+            let mut emitted = Vec::new();
+            let sums = pipeline.sweep(src, rounds, 0, |index, band| {
+                assert_eq!(index, emitted.len());
+                emitted.push((band.y.clone(), band.uv.clone()));
+            });
+            assert_eq!(emitted.len(), 19);
+            (sums, emitted)
+        };
+        let mut pipeline = new();
+        for rounds in [2, 4, 3, 2] {
+            assert_eq!(run(&mut pipeline, rounds), run(&mut new(), rounds));
+        }
     }
 }

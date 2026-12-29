@@ -70,10 +70,22 @@ fn curves() {
                     diffs[0] += 1;
                 }
             }
-            assert_eq!(t.gamma.len(), high + 1);
+            // sRGB completes its last interpolation interval for u16 indexing.
+            // Check that interval as well, but keep reporting the reachable
+            // domain so the counts remain comparable with earlier runs.
+            let expected_len = if transfer == gamma::Transfer::Srgb {
+                gamma::LEVELS
+            } else {
+                high + 1
+            };
+            assert!(high < t.gamma.len());
+            assert_eq!(t.gamma.len(), expected_len);
             for (x, &v) in t.gamma.iter().enumerate() {
                 let expected =
                     unsafe { SharpYuvLinearToGamma(x as u32, bits as i32, transfer as i32) };
+                if transfer == gamma::Transfer::Srgb {
+                    assert_eq!(gamma::srgb_gamma(x, bits), expected);
+                }
                 if v != expected {
                     if diffs[1] == 0 {
                         eprintln!("gamma {bits} {transfer:?} at {x}: {v} != {expected}");
@@ -84,7 +96,7 @@ fn curves() {
             println!(
                 "{bits},{transfer:?},{},{},{},{}",
                 t.linear.len(),
-                t.gamma.len(),
+                high + 1,
                 diffs[0],
                 diffs[1]
             );
