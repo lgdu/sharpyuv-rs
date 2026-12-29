@@ -8,7 +8,7 @@ license = "BSD-3-Clause"
 repository = "https://github.com/lgdu/sharpyuv-rs"
 keywords = ["sharpyuv", "webp", "yuv", "simd", "image"]
 categories = ["multimedia::images", "multimedia::encoding"]
-include = ["/src", "/tests", "README.md", "LICENSE", "PATENTS", "NOTICE", "Cargo.toml"]
+include = ["/src", "/tests", "/README*.md", "/LICENSE", "/PATENTS", "/NOTICE", "/Cargo.toml"]
 
 [lib]
 name = "sharpyuv"
