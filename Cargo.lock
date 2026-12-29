@@ -3,5 +3,12 @@
 version = 4
 
 [[package]]
+name = "sharpyuv-capi"
+version = "0.1.0"
+dependencies = [
+ "sharpyuv-rs",
+]
+
+[[package]]
 name = "sharpyuv-rs"
 version = "0.1.0"

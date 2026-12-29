@@ -218,6 +218,20 @@ fn generate<I: Sample>(c: Case) -> (Vec<I>, usize, usize, [usize; 3]) {
                     }
                     4 => [max, max / 3, max / 2][k],
                     5 => ((x / 3 + y / 3 + k * 2) & 1) * max,
+                    7 => {
+                        if y < h / 5 || y > h * 4 / 5 {
+                            ((seed & 1) as usize) * max
+                        } else {
+                            max / 2
+                        }
+                    }
+                    8 => {
+                        if y % 42 > 22 {
+                            seed as usize & max
+                        } else {
+                            x * max / w
+                        }
+                    }
                     _ => unreachable!(),
                 };
                 data[offset + stride * y + step * x] = I::from_code(value as u16);
@@ -481,12 +495,72 @@ fn check() {
     }
 }
 
+// Cover non-aligned widths around SIMD boundaries plus mixed textures that
+// exercise whole-image replay even when the small preview looks smooth.
+fn stress() {
+    let mut state = 0x9e3779b9u32;
+    let mut rand = || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state
+    };
+    println!("backend,transfer,cases,y_samples,u_samples,v_samples,replays,three_sweeps");
+    for t in Transfer::ALL {
+        let mut y = 0;
+        let mut uv = 0;
+        let mut replay = 0;
+        let mut three = 0;
+        for i in 0..64 {
+            let input = [8, 10, 12, 16][rand() as usize % 4];
+            let output = [8, 10, 12][rand() as usize % 3];
+            let (w, h, pattern) = match i {
+                0 => (257, 257, 7),
+                1 => (321, 205, 8),
+                2 => (257, 33, 3),
+                _ => (
+                    1 + (rand() as usize % 131),
+                    1 + (rand() as usize % 63),
+                    rand() as usize % 6,
+                ),
+            };
+            let range = if rand() % 2 == 0 {
+                Range::Full
+            } else {
+                Range::Limited
+            };
+            let matrix = Matrix::from_kr_kb(0.299, 0.114, output, range).unwrap();
+            let c = Case {
+                w,
+                h,
+                input,
+                output,
+                pattern,
+                transfer: t,
+                matrix,
+                layout: rand() as usize % 4,
+                seed: rand(),
+            };
+            let (_, passes) = dispatch(c, "verify");
+            y += w * h;
+            uv += w.div_ceil(2) * h.div_ceil(2);
+            replay += usize::from(passes > 1);
+            three += usize::from(passes == 3);
+        }
+        println!(
+            "{:?},{t:?},64,{y},{uv},{uv},{replay},{three}",
+            Backend::detect()
+        );
+    }
+}
+
 fn main() {
     assert_eq!(unsafe { SharpYuvGetVersion() }, 0x00040002);
     let args: Vec<_> = std::env::args().collect();
     match args[1].as_str() {
         "verify" => check(),
         "curves" => curves(),
+        "stress" => stress(),
         "backend" => println!("{:?}", Backend::detect()),
         mode => {
             let w = args[2].parse().unwrap();

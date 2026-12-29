@@ -14,6 +14,8 @@ include = ["/src", "/tests", "README.md", "LICENSE", "PATENTS", "NOTICE", "Cargo
 name = "sharpyuv"
 
 [workspace]
+members = ["capi"]
+default-members = [".", "capi"]
 resolver = "3"
 
 [profile.release]

@@ -1,0 +1,16 @@
+[package]
+name = "sharpyuv-capi"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "BSD-3-Clause"
+publish = false
+
+[lib]
+name = "sharpyuv_c"
+crate-type = ["cdylib", "staticlib"]
+test = false
+doctest = false
+
+[dependencies]
+sharpyuv-rs = { path = ".." }
