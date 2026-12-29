@@ -161,20 +161,75 @@ static SRGB8: [[u64; 1024]; 3] = {
 
 #[inline(always)]
 fn measure_srgb8(rgb: &[u16], y: &mut [u16], uv: &mut [i16], gamma: impl Fn(u16) -> u16) {
-    measure_blocks(
-        rgb,
-        y,
-        uv,
-        |channel, v| SRGB8[channel][v as usize & 1023],
-        // The low words sum to at most 3*65535. The weights sum to
-        // 65536, so the rounded dot product fits in the high word.
-        |r, g, b| gamma(((r + g + b) >> 48) as u16),
-        |[a, b, c, d]| {
-            // Only the low word is needed. Its sum is at most 4*65535.
-            let sum = a.wrapping_add(b).wrapping_add(c).wrapping_add(d) as u32;
-            gamma(((sum + 2) >> 2) as u16) as i32
-        },
-    )
+    let cells = y.len() / 4;
+    let w = 2 * cells;
+    assert_eq!(Some(rgb.len()), w.checked_mul(6));
+    assert_eq!(uv.len(), 3 * cells);
+    let (top, bottom) = rgb.split_at(3 * w);
+    let planes = |row: &[u16]| {
+        [
+            row.as_ptr(),
+            row.as_ptr().wrapping_add(w),
+            row.as_ptr().wrapping_add(2 * w),
+        ]
+    };
+    let (top, bottom) = (planes(top), planes(bottom));
+    let (top_y, bottom_y) = y.split_at_mut(w);
+    let bottom_y = &mut bottom_y[..w];
+    let (red, gb) = uv.split_at_mut(cells);
+    let (green, blue) = gb.split_at_mut(cells);
+    let blue = &mut blue[..cells];
+    for i in 0..cells {
+        let x = 2 * i;
+        let row = |channels: [*const u16; 3]| {
+            let pair = |c: usize| {
+                // SAFETY: each row has three planes of w initialized u16s.
+                // x+1 < w, even in the final padded cell. Read both samples
+                // at once without requiring four-byte alignment.
+                let word = unsafe { channels[c].add(x).cast::<u32>().read_unaligned() };
+                let word = if cfg!(target_endian = "big") {
+                    word.rotate_left(16)
+                } else {
+                    word
+                };
+                (
+                    SRGB8[c][word as usize & 1023],
+                    SRGB8[c][(word >> 16) as usize & 1023],
+                )
+            };
+            let r = pair(0);
+            let g = pair(1);
+            let b = pair(2);
+            // The low words sum to at most 3*65535. The weights sum to
+            // 65536, so the rounded dot product fits in the high word.
+            let left = gamma(((r.0 + g.0 + b.0) >> 48) as u16);
+            let right = gamma(((r.1 + g.1 + b.1) >> 48) as u16);
+            // Only the linear samples in the low word enter the 2x2 mean.
+            let half = |v: (u64, u64)| v.0.wrapping_add(v.1) as u32;
+            (left, right, [half(r), half(g), half(b)])
+        };
+        let (a, b, upper) = row(top);
+        let (c, d, lower) = row(bottom);
+        let average = |j: usize| gamma(((upper[j] + lower[j] + 2) >> 2) as u16) as i32;
+        let (r, g, b_mean) = (average(0), average(1), average(2));
+        let m = (13933 * r + 46871 * g + 4732 * b_mean + 32768) >> 16;
+        let store = |dst: &mut [u16], first, second| {
+            let word = if cfg!(target_endian = "big") {
+                u32::from(second) | (u32::from(first) << 16)
+            } else {
+                u32::from(first) | (u32::from(second) << 16)
+            };
+            let dst = &mut dst[x..x + 2];
+            // SAFETY: the destination is exactly two writable u16s.
+            // The word has native sample order and may be unaligned.
+            unsafe { dst.as_mut_ptr().cast::<u32>().write_unaligned(word) };
+        };
+        store(top_y, a, b);
+        store(bottom_y, c, d);
+        red[i] = (r - m) as i16;
+        green[i] = (g - m) as i16;
+        blue[i] = (b_mean - m) as i16;
+    }
 }
 
 // Decode each sample once for both the linear luma and the 2x2 mean.
@@ -215,7 +270,7 @@ fn measure(rgb: &[u16], y: &mut [u16], uv: &mut [i16], tables: Mapping) {
             |v| t.linear[v as usize],
             |v| t.gamma[v as usize],
         ),
-        Mapping::Knots(10) => measure_srgb8(rgb, y, uv, |v| gamma::srgb_gamma(v, 10)),
+        Mapping::Knots(10) => measure_srgb8(rgb, y, uv, gamma::srgb_gamma10),
         Mapping::Knots(12) => measure_u16(
             rgb,
             y,
@@ -896,6 +951,9 @@ mod tests {
                 assert_eq!(convert(Mapping::Srgb8(bias)), reference);
                 for (v, &b) in bias.iter().enumerate() {
                     assert_eq!((v >> 6) as u16 + u16::from(b), t.gamma[v]);
+                    let exact = gamma::srgb_gamma(v as u16, 10);
+                    assert_eq!(gamma::srgb_gamma10(v as u16), exact, "code {v}");
+                    assert_eq!(exact, t.gamma[v]);
                 }
             }
         }

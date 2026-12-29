@@ -166,6 +166,39 @@ const fn segments(bits: u8) -> [i32; 512] {
 
 pub(crate) static SEGMENTS: [[i32; 512]; 3] = [segments(10), segments(12), segments(14)];
 
+// Sixteen consecutive codes fit in one word. Within a 128-code sRGB
+// segment the ten-bit slope is at most 9. Every aligned group of 16
+// starts with a numerator divisible by 16, so its initial remainder is
+// at most 112. The last remainder before shifting is at most 112+15*9,
+// less than 256. The sixteen outputs therefore have the form A, ..., A,
+// A+1, ..., A+1. If k of them are A+1, the sum is 16*A+k. Adding the
+// in-group position to the sum, then shifting by four, recovers the
+// exact code. Subtract the group origin in advance to reduce hot work.
+pub(crate) static INVERSE10: [u16; LEVELS / 16] = {
+    let mut result = [0; LEVELS / 16];
+    let mut i = 0;
+    while i < result.len() {
+        let segment = SEGMENTS[0][i / 8];
+        let slope = segment & 65535;
+        let first = (segment >> 16) * 64 + (i % 8 * 16) as i32 * slope;
+        assert!(slope <= 9);
+        let mut sum = 0;
+        let mut pos = 0;
+        while pos < 16 {
+            sum += (first + pos * slope) >> 7;
+            pos += 1;
+        }
+        result[i] = (sum as u16).wrapping_sub((i * 16) as u16);
+        i += 1;
+    }
+    result
+};
+
+#[inline(always)]
+pub(crate) fn srgb_gamma10(code: u16) -> u16 {
+    INVERSE10[usize::from(code >> 4)].wrapping_add(code) >> 4
+}
+
 #[inline(always)]
 pub(crate) fn srgb_gamma(code: u16, bits: u8) -> u16 {
     let segment = SEGMENTS[((bits - 10) / 2) as usize][usize::from(code >> 7)];

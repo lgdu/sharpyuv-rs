@@ -17,6 +17,8 @@
 //! ```
 #![deny(unsafe_op_in_unsafe_fn)]
 
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+mod avx2_detect;
 mod engine;
 mod gamma;
 mod kernels;
@@ -215,7 +217,7 @@ impl Backend {
     /// The backend selected by `Auto` on this CPU.
     pub fn detect() -> Self {
         #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
-        if std::is_x86_feature_detected!("avx2") {
+        if avx2_detect::available() {
             return Self::Avx2;
         }
         #[cfg(target_arch = "aarch64")]

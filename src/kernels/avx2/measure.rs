@@ -45,7 +45,7 @@ impl Measure {
     pub(crate) fn run(self, rgb: &[u16], y: &mut [u16], uv: &mut [i16]) {
         let cells = y.len() / 4;
         assert!(cells >= 8 && cells * 4 == y.len());
-        assert_eq!(rgb.len(), cells * 12);
+        assert_eq!(Some(rgb.len()), cells.checked_mul(12));
         assert_eq!(uv.len(), cells * 3);
         // SAFETY: new verified AVX2 and the table lengths. The checks
         // above cover every sample of both rows and all three planes.
