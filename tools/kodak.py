@@ -14,6 +14,9 @@ import zlib
 
 ROOT = Path(__file__).resolve().parent.parent
 URL = "https://r0k.us/graphics/kodak/kodak/"
+MIRROR = ("https://raw.githubusercontent.com/MohamedBakrAli/"
+          "Kodak-Lossless-True-Color-Image-Suite/"
+          "dd2e1105fe8d9afe1120cd7e4c0e5e41f509a81b/PhotoCD_PCD0992/")
 OUT = Path(os.environ.get("REF_DIR", ROOT / "target/reference"))
 
 
@@ -58,27 +61,44 @@ def ppm(png, w, h):
     return result
 
 
-def prepare(row):
+def download(row, sources):
+    name = row["name"]
+    for base in list(sources):
+        filename = (name if base == URL else name[-2:]) + ".png"
+        result = subprocess.run(["curl", "--retry", "3", "--max-time", "60",
+                                 "--max-filesize", "2000000", "-fsSL", base + filename],
+                                stdout=subprocess.PIPE)
+        if result.returncode or hashlib.sha256(result.stdout).hexdigest() != row["png_sha256"]:
+            print(f"Could not verify {filename} from {base}")
+            continue
+        # Prefer a working source for the remaining images in this run.
+        sources.remove(base)
+        sources.insert(0, base)
+        return result.stdout
+    raise ValueError("no verified source available for " + name)
+
+
+def prepare(row, sources):
     name = row["name"]
     path = OUT / (name + ".png")
     dest = path.with_suffix(".ppm")
     if dest.is_file() and hashlib.sha256(dest.read_bytes()).hexdigest() == row["ppm_sha256"]:
         return
-    if not path.exists():
-        subprocess.run(["curl", "--retry", "3", "--max-time", "60", "-fsSL",
-                        URL + path.name, "-o", path], check=True)
-    data = path.read_bytes()
+    data = path.read_bytes() if path.exists() else download(row, sources)
     if hashlib.sha256(data).hexdigest() != row["png_sha256"]:
         raise ValueError("source checksum mismatch for " + name)
     decoded = ppm(data, int(row["width"]), int(row["height"]))
     if hashlib.sha256(decoded).hexdigest() != row["ppm_sha256"]:
         raise ValueError("pixel checksum mismatch for " + name)
+    if not path.exists():
+        path.write_bytes(data)
     dest.write_bytes(decoded)
 
 
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
+    sources = [URL, MIRROR]
     with (ROOT / "tools/kodak.csv").open() as f:
         for entry in csv.DictReader(f):
-            prepare(entry)
+            prepare(entry, sources)
     print("Verified 24 Kodak RGB fixtures")
