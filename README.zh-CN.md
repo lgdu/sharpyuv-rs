@@ -2,7 +2,7 @@
 
 用纯 Rust 将 RGB 转成 YUV 4:2:0。针对解码时使用双线性色度上采样的图像，减少彩色文字、细线和边缘的色度损失。
 
-[English](README.md) · [完整基准](docs/results/README.md) · [C 接口](docs/c-api.md) · [验证方法](docs/validation.md)
+[English](README.md) · [完整基准](docs/results/README.md) · [C 接口](docs/c-api.md) · [验证方法](docs/validation.md) · [原装 cwebp 换库冒烟](docs/d1.md) · [静态替换冒烟](docs/static.md)
 
 - Rust 库没有外部依赖，构建时无需安装 C 版 SharpYUV。
 - x86-64 自动启用 AVX2，ARM64 自动启用 NEON，其他平台使用标量路径。

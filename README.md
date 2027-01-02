@@ -2,7 +2,7 @@
 
 Sharp RGB to YUV 4:2:0 conversion in pure Rust. Keep colored text, fine lines and edges crisp when the decoder uses bilinear chroma upsampling.
 
-[中文](README.zh-CN.md) · [Benchmarks](docs/results/README.md) · [C interface](docs/c-api.md) · [Validation](docs/validation.md)
+[中文](README.zh-CN.md) · [Benchmarks](docs/results/README.md) · [C interface](docs/c-api.md) · [Validation](docs/validation.md) · [D1 smoke test](docs/d1.md) · [Static smoke test](docs/static.md)
 
 - Zero external Rust dependencies. No C compiler or system SharpYUV library needed by the Rust crate.
 - Automatic AVX2 on x86-64 and NEON on AArch64, with a portable scalar path.

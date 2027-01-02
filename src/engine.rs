@@ -460,32 +460,93 @@ fn unpack_rgb8<I: Sample>(
     true
 }
 
+// Only the visible part of a row is requested from the source. Every
+// prediction window and every pass use the same absolute pixel coordinates.
+trait Rows {
+    fn load(&self, left: usize, row: usize, width: usize, dst: &mut [u16], y: &mut [u16]);
+}
+
+#[derive(Clone, Copy)]
+struct Window<'a> {
+    rows: &'a dyn Rows,
+    width: usize,
+    height: usize,
+    depth: u8,
+    left: usize,
+    top: usize,
+}
+
+impl<'a> Window<'a> {
+    fn new(rows: &'a dyn Rows, width: usize, height: usize, depth: u8) -> Self {
+        Self {
+            rows,
+            width,
+            height,
+            depth,
+            left: 0,
+            top: 0,
+        }
+    }
+}
+
+impl<I: Sample> Rows for Rgb<'_, I> {
+    fn load(&self, left: usize, row: usize, width: usize, dst: &mut [u16], y: &mut [u16]) {
+        let offset = row * self.stride + left * self.step;
+        if unpack_rgb8(Rgb { width, ..*self }, offset, dst, y) {
+            return;
+        }
+        let w = y.len();
+        for (channel, plane) in self.channels.iter().zip(dst.chunks_exact_mut(w)) {
+            unpack(
+                &mut plane[..width],
+                &channel[offset..],
+                self.step,
+                self.depth,
+            );
+            if width != w {
+                plane[w - 1] = plane[w - 2];
+            }
+        }
+        let (r, gb) = dst.split_at(w);
+        let (g, b) = gb.split_at(w);
+        for i in 0..w {
+            y[i] = gray(r[i] as i32, g[i] as i32, b[i] as i32) as u16;
+        }
+    }
+}
+
+// The pixel closure is monomorphized inside this loop. There is a single
+// dynamic dispatch per row, never one per channel or pixel.
+struct Pixels<F>(F);
+
+impl<F: Fn(usize, usize) -> [u8; 3]> Rows for Pixels<F> {
+    fn load(&self, left: usize, row: usize, width: usize, dst: &mut [u16], y: &mut [u16]) {
+        let w = y.len();
+        let (r, gb) = dst.split_at_mut(w);
+        let (g, b) = gb.split_at_mut(w);
+        for i in 0..width {
+            let rgb = (self.0)(left + i, row);
+            r[i] = u16::from(rgb[0]) << 2;
+            g[i] = u16::from(rgb[1]) << 2;
+            b[i] = u16::from(rgb[2]) << 2;
+            y[i] = gray(r[i] as i32, g[i] as i32, b[i] as i32) as u16;
+        }
+        if w != width {
+            for plane in [r, g, b, y] {
+                plane[width] = plane[width - 1];
+            }
+        }
+    }
+}
+
 impl Work {
-    fn import<I: Sample>(&mut self, src: Rgb<'_, I>, row: usize, band: &mut Band) {
+    fn import(&mut self, src: Window<'_>, row: usize, band: &mut Band) {
         let w = self.w;
         for dy in 0..2 {
-            let offset = (row * 2 + dy).min(src.height - 1) * src.stride;
+            let line = src.top + (row * 2 + dy).min(src.height - 1);
             let dst = &mut self.rgb[dy * 3 * w..][..3 * w];
             let y = &mut band.y[dy * w..][..w];
-            if unpack_rgb8(src, offset, dst, y) {
-                continue;
-            }
-            for (channel, plane) in src.channels.iter().zip(dst.chunks_exact_mut(w)) {
-                unpack(
-                    &mut plane[..src.width],
-                    &channel[offset..],
-                    src.step,
-                    src.depth,
-                );
-                if src.width != w {
-                    plane[w - 1] = plane[w - 2];
-                }
-            }
-            let (r, gb) = dst.split_at(w);
-            let (g, b) = gb.split_at(w);
-            for i in 0..w {
-                y[i] = gray(r[i] as i32, g[i] as i32, b[i] as i32) as u16;
-            }
+            src.rows.load(src.left, line, src.width, dst, y);
         }
         measure(
             &self.rgb,
@@ -529,15 +590,32 @@ fn write<O: Sample>(
     projector: &Projector<O>,
 ) {
     let half = width.div_ceil(2);
-    let (r, gb) = band.uv.split_at(half);
-    let (g, b) = gb.split_at(half);
     let u = &mut dst.u.data[row * dst.u.stride..][..half];
     let v = &mut dst.v.data[row * dst.v.stride..][..half];
+    let stride = dst.y.stride;
+    let out = &mut dst.y.data[2 * row * stride..];
+    let (top, bottom) = if 2 * row + 1 < height {
+        let (top, bottom) = out.split_at_mut(stride);
+        (&mut top[..width], &mut bottom[..width])
+    } else {
+        (&mut out[..width], &mut [][..])
+    };
+    write_rows([top, bottom, u, v], band, m, projector);
+}
+
+fn write_rows<O: Sample>(
+    [top, bottom, u, v]: [&mut [O]; 4],
+    band: &Band,
+    m: &Scaled,
+    projector: &Projector<O>,
+) {
+    let width = top.len();
+    let half = width.div_ceil(2);
+    let (r, gb) = band.uv.split_at(half);
+    let (g, b) = gb.split_at(half);
     let gain = m.luma_gain();
     let (y0, y1) = band.y.split_at(2 * half);
-    let first = 2 * row * dst.y.stride;
-    let out = &mut dst.y.data[first..];
-    let second = 2 * row + 1 < height;
+    let second = !bottom.is_empty();
     // Keep the full 2x2 blocks free of all edge tests. The right and
     // bottom edges still write only visible samples, including for 1x1.
     let full = if second { width / 2 } else { 0 };
@@ -545,7 +623,6 @@ fn write<O: Sample>(
         O::from_code(m.clip(base.wrapping_add(gain.wrapping_mul(i32::from(value)))))
     };
     if second {
-        let (top, bottom) = out.split_at_mut(dst.y.stride);
         let top = &mut top[..2 * full];
         let bottom = &mut bottom[..2 * full];
         let y0 = &y0[..2 * full];
@@ -579,13 +656,13 @@ fn write<O: Sample>(
         v[i] = O::from_code(m.clip(m.project(2, rgb)));
         let base = m.project(0, rgb);
         let x = 2 * i;
-        out[x] = project(base, y0[x]);
+        top[x] = project(base, y0[x]);
         if x + 1 < width {
-            out[x + 1] = project(base, y0[x + 1]);
+            top[x + 1] = project(base, y0[x + 1]);
         }
         if second {
             // Only the single unpaired column can reach here with two rows.
-            out[dst.y.stride + x] = project(base, y1[x]);
+            bottom[x] = project(base, y1[x]);
         }
     }
 }
@@ -652,9 +729,9 @@ impl Pipeline {
         Ok(())
     }
 
-    fn sweep<I: Sample>(
+    fn sweep(
         &mut self,
-        src: Rgb<'_, I>,
+        src: Window<'_>,
         rounds: usize,
         trim: usize,
         mut emit: impl FnMut(usize, &Band),
@@ -702,8 +779,8 @@ impl Pipeline {
 // Use small spatially distributed windows to choose which candidate to
 // materialize first. They influence cost only. The complete image always
 // makes the final decision with the exact original convergence test.
-fn predict<I: Sample>(
-    src: Rgb<'_, I>,
+fn predict(
+    src: Window<'_>,
     tables: Mapping,
     backend: Backend,
     arithmetic: crate::Arithmetic,
@@ -733,8 +810,8 @@ fn predict<I: Sample>(
     Ok(choose(sums, limit, 4))
 }
 
-fn sample<I: Sample>(
-    src: Rgb<'_, I>,
+fn sample(
+    src: Window<'_>,
     tables: Mapping,
     backend: Backend,
     arithmetic: crate::Arithmetic,
@@ -756,11 +833,11 @@ fn sample<I: Sample>(
     for (i, j) in positions.into_iter().take(count) {
         let top = (((src.height - height) as u64 * (2 * i + 1) as u64 / 10) as usize) & !1;
         let left = (((src.width - width) as u64 * (2 * j + 1) as u64 / 10) as usize) & !1;
-        let offset = top * src.stride + left * src.step;
-        let window = Rgb {
+        let window = Window {
             width,
             height,
-            channels: src.channels.map(|c| &c[offset..]),
+            left: src.left + left,
+            top: src.top + top,
             ..src
         };
         let result = preview.sweep(window, 4, trim, |_, _| {});
@@ -817,6 +894,56 @@ pub(crate) fn run<I: Sample, O: Sample>(
     backend: Backend,
     arithmetic: crate::Arithmetic,
 ) -> Result<Stats, Error> {
+    let projector = Projector::new(backend);
+    process(
+        Window::new(&src, src.width, src.height, src.depth),
+        transfer,
+        backend,
+        arithmetic,
+        |row, band| {
+            write(
+                &mut dst, band, row, src.width, src.height, &matrix, &projector,
+            )
+        },
+    )
+}
+
+// Private bridge between workspace crates. Each output borrow is confined
+// to a single band, so a replay can overwrite it without overlapping views.
+#[doc(hidden)]
+pub fn convert_rgb8_rows(
+    width: usize,
+    height: usize,
+    pixel: impl Fn(usize, usize) -> [u8; 3],
+    mut output: impl FnMut(usize, &dyn Fn([&mut [u8]; 4])),
+    opts: crate::Options,
+) -> Result<Stats, Error> {
+    crate::check_dimensions(width, height)?;
+    let backend = opts.resolve_backend()?;
+    let matrix = opts.matrix.scaled(8, 8)?;
+    let projector = Projector::new(backend);
+    let pixels = Pixels(pixel);
+    let src = Window::new(&pixels, width, height, 8);
+    process(src, opts.transfer, backend, opts.arithmetic, |row, band| {
+        let bottom = if row * 2 + 1 < height { width } else { 0 };
+        let half = width.div_ceil(2);
+        output(row, &|rows| {
+            assert_eq!(
+                rows.each_ref().map(|p| p.len()),
+                [width, bottom, half, half]
+            );
+            write_rows(rows, band, &matrix, &projector)
+        })
+    })
+}
+
+fn process(
+    src: Window<'_>,
+    transfer: Transfer,
+    backend: Backend,
+    arithmetic: crate::Arithmetic,
+    mut emit: impl FnMut(usize, &Band),
+) -> Result<Stats, Error> {
     let w = src.width.next_multiple_of(2);
     let rows = src.height.div_ceil(2);
     let bits = (src.depth + 2).min(14);
@@ -829,17 +956,12 @@ pub(crate) fn run<I: Sample, O: Sample>(
     )?;
     let mut rounds = predict(src, tables, backend, arithmetic)?;
     let mut pipeline = Pipeline::new(w, tables, backend, arithmetic)?;
-    let projector = Projector::new(backend);
     let threshold = 6 * w as u64 * rows as u64;
     let mut passes = 0;
     loop {
         pipeline.prepare(rounds)?;
         passes += 1;
-        let sums = pipeline.sweep(src, rounds, 0, |row, band| {
-            write(
-                &mut dst, band, row, src.width, src.height, &matrix, &projector,
-            )
-        });
+        let sums = pipeline.sweep(src, rounds, 0, &mut emit);
         let selected = choose(sums, threshold, rounds);
         if selected == rounds {
             return Ok(Stats {
@@ -1013,9 +1135,81 @@ mod tests {
     }
 
     #[test]
+    fn pixel_reader_replays_entire_bands_and_uses_absolute_windows() {
+        for (w, h) in [
+            (17usize, 5usize),
+            (35, 13),
+            (127, 129),
+            (257, 259),
+            (1057, 517),
+        ] {
+            let mut pixels = Vec::with_capacity(3 * w * h);
+            for y in 0..h {
+                for x in 0..w {
+                    let n = x * 37 + y * 101 + x * y % 89;
+                    pixels.extend([(41 + 13 * n) as u8, (65 + 9 * n) as u8, (57 + 17 * n) as u8]);
+                }
+            }
+            let cw = w.div_ceil(2);
+            let ch = h.div_ceil(2);
+            let mut reference = vec![0u8; w * h + 2 * cw * ch];
+            let (y, uv) = reference.split_at_mut(w * h);
+            let (u, v) = uv.split_at_mut(cw * ch);
+            let opts = crate::Options::default();
+            let expected = crate::convert(
+                Rgb::packed(&pixels, w, h, 8).unwrap(),
+                Yuv420::planar(y, u, v, w, 8),
+                opts,
+            )
+            .unwrap();
+            if w <= 35 {
+                assert_eq!((expected.iterations, expected.passes), (3, 3));
+            }
+            let mut output = vec![0u8; reference.len()];
+            let mut count = 0;
+            let mut first = None;
+            let actual = convert_rgb8_rows(
+                w,
+                h,
+                |x, y| {
+                    assert!(x < w && y < h);
+                    let i = (y * w + x) * 3;
+                    [pixels[i], pixels[i + 1], pixels[i + 2]]
+                },
+                |row, project| {
+                    assert_eq!(row, count % ch);
+                    count += 1;
+                    let (y, uv) = output.split_at_mut(w * h);
+                    let (u, v) = uv.split_at_mut(cw * ch);
+                    let (top, rest) = y[2 * row * w..].split_at_mut(w);
+                    let len = rest.len().min(w);
+                    project([
+                        top,
+                        &mut rest[..len],
+                        &mut u[row * cw..][..cw],
+                        &mut v[row * cw..][..cw],
+                    ]);
+                    if count == ch {
+                        first = Some(output.clone());
+                    }
+                },
+                opts,
+            )
+            .unwrap();
+            assert_eq!(actual, expected);
+            assert_eq!(count, ch * usize::from(actual.passes));
+            if w <= 35 {
+                assert_ne!(first.unwrap(), reference);
+            }
+            assert_eq!(output, reference);
+        }
+    }
+
+    #[test]
     fn replay_resizes_the_pipeline_without_using_stale_neighbors() {
         let rgb: Vec<_> = (0..3 * 65 * 37).map(|i| (i * 139 + i / 17) as u8).collect();
-        let src = Rgb::packed(&rgb, 65, 37, 8).unwrap();
+        let image = Rgb::packed(&rgb, 65, 37, 8).unwrap();
+        let src = Window::new(&image, 65, 37, 8);
         let new = || {
             Pipeline::new(
                 66,

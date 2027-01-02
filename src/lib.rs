@@ -23,6 +23,8 @@ mod engine;
 mod gamma;
 mod kernels;
 mod matrix;
+#[doc(hidden)]
+pub use engine::convert_rgb8_rows;
 pub use gamma::Transfer;
 pub use matrix::{Matrix, Range};
 
@@ -143,14 +145,7 @@ impl<'a, T> Rgb<'a, T> {
 
     fn check_layout(&self) -> Result<(), Error> {
         let (w, h) = (self.width, self.height);
-        if w == 0
-            || h == 0
-            || w >= i32::MAX as usize
-            || h >= i32::MAX as usize
-            || w.checked_mul(16).is_none()
-        {
-            return Err(Error::Dimensions);
-        }
+        check_dimensions(w, h)?;
         let len = (w - 1)
             .checked_mul(self.step)
             .and_then(|x| x.checked_add(1))
@@ -168,6 +163,18 @@ impl<'a, T> Rgb<'a, T> {
         Ok(())
     }
 }
+fn check_dimensions(w: usize, h: usize) -> Result<(), Error> {
+    if w == 0
+        || h == 0
+        || w >= i32::MAX as usize
+        || h >= i32::MAX as usize
+        || w.checked_mul(16).is_none()
+    {
+        return Err(Error::Dimensions);
+    }
+    Ok(())
+}
+
 fn fits(available: usize, stride: usize, width: usize, height: usize) -> bool {
     stride >= width && available >= width && (height - 1) <= (available - width) / stride
 }
@@ -250,6 +257,16 @@ pub struct Options {
     pub backend: Backend,
     pub arithmetic: Arithmetic,
 }
+impl Options {
+    fn resolve_backend(self) -> Result<Backend, Error> {
+        match self.backend {
+            Backend::Auto => Ok(Backend::detect()),
+            b if b == Backend::Scalar || b == Backend::detect() => Ok(b),
+            _ => Err(Error::UnsupportedBackend),
+        }
+    }
+}
+
 impl Default for Options {
     fn default() -> Self {
         Self {
@@ -297,11 +314,7 @@ pub fn convert<I: Sample, O: Sample>(
             return Err(Error::Layout);
         }
     }
-    let backend = match opts.backend {
-        Backend::Auto => Backend::detect(),
-        b if b == Backend::Scalar || b == Backend::detect() => b,
-        _ => return Err(Error::UnsupportedBackend),
-    };
+    let backend = opts.resolve_backend()?;
     let matrix = opts.matrix.scaled(src.depth, dst.depth)?;
     if matches!(src.depth, 10 | 12) {
         let limit = 1u16 << src.depth;

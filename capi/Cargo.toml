@@ -9,8 +9,11 @@ publish = false
 [lib]
 name = "sharpyuv_c"
 crate-type = ["cdylib", "staticlib"]
-test = false
 doctest = false
+
+[features]
+# Mirror an AArch64 libwebp built with WEBP_DSP_OMIT_C_CODE=0.
+neon-scalar-fallback = []
 
 [dependencies]
 sharpyuv-rs = { path = ".." }

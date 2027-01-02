@@ -4,6 +4,10 @@
 #![allow(non_snake_case)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod cpu;
+#[cfg(test)]
+mod tests;
+
 use sharpyuv::{Matrix, Options, Range, Rgb, Sample, Transfer, Yuv420, convert};
 use std::ffi::{c_int, c_void};
 use std::{ptr, slice};
@@ -129,6 +133,47 @@ fn valid_span(width: usize, height: usize, step: isize, stride: isize, unit: usi
     bytes <= isize::MAX as usize && (height == 1 || stride.unsigned_abs() >= row)
 }
 
+// SAFETY: execute has validated every byte span for an 8-to-8 request
+// with step 4. The caller guarantees disjoint outputs and readable RGB.
+unsafe fn argb8(q: &Request) -> Option<()> {
+    let channels = q.rgb.map(|p| p.cast::<u8>());
+    let pixel = |x: usize, y: usize| {
+        let offset = y as isize * q.stride + x as isize * 4;
+        // SAFETY: x and y are visible coordinates in the original image,
+        // including on prediction and replay. No slice spans skipped bytes.
+        channels.map(|p| unsafe { p.offset(offset).read() })
+    };
+    let (w, cw) = (q.width, q.width.div_ceil(2));
+    sharpyuv::convert_rgb8_rows(
+        q.width,
+        q.height,
+        pixel,
+        |band, write| {
+            let row = |k: usize, index: usize, len: usize| {
+                // SAFETY: valid_span bounds the signed offset. Only visible
+                // output bytes are initialized and borrowed. These four parts
+                // are disjoint and their borrows expire before the next band.
+                unsafe {
+                    let p = q.planes[k].cast::<u8>().offset(index as isize * q.pitch[k]);
+                    p.write_bytes(0, len);
+                    slice::from_raw_parts_mut(p, len)
+                }
+            };
+            let y = 2 * band;
+            let top = row(0, y, w);
+            let bottom = if y + 1 < q.height {
+                row(0, y + 1, w)
+            } else {
+                &mut []
+            };
+            write([top, bottom, row(1, band, cw), row(2, band, cw)]);
+        },
+        q.opts,
+    )
+    .ok()?;
+    Some(())
+}
+
 // SAFETY: the public entry point requires initialized, readable samples
 // and non-overlapping writable destination planes for each addressed row.
 unsafe fn execute<I: Sample, O: Sample>(q: &Request) -> Option<()> {
@@ -150,6 +195,10 @@ unsafe fn execute<I: Sample, O: Sample>(q: &Request) -> Option<()> {
     }
     let n = w.checked_mul(h)?;
     let cn = cw.checked_mul(ch)?;
+    if q.step == 4 && q.input == 8 && q.output == 8 {
+        // SAFETY: byte spans checked above, storage guaranteed by caller.
+        return unsafe { argb8(q) };
+    }
     let step = q.step / si as isize;
     let stride = q.stride / si as isize;
     let offsets = q.rgb.map(|p| p.addr());
@@ -292,7 +341,7 @@ pub unsafe extern "C" fn SharpYuvConvertWithOptions(
         opts: Options {
             matrix,
             transfer,
-            ..Options::default()
+            ..cpu::options()
         },
     };
     std::panic::catch_unwind(|| {

@@ -11,6 +11,7 @@ work="$PWD/target/downstream"
 mkdir -p "$work"/{c,rust} target/report
 cc -shared -Wl,--whole-archive "$root/cmake/libsharpyuv.a" -Wl,--no-whole-archive -lpthread -lm -o "$work/c/libsharpyuv.so"
 ln -sfn "$PWD/target/release/libsharpyuv_c.so" "$work/rust/libsharpyuv.so"
+ln -sfn libsharpyuv.so "$work/rust/libsharpyuv.so.0"
 export CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
 export CARGO_TARGET_DIR="$work/build" HEIF_RS_SHARPYUV_DIR="$work/c"
 unset HEIF_RS_STATIC_SHARPYUV
