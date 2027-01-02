@@ -137,6 +137,30 @@ def run(root, stage, expected=None):
     snapshot(root, stage, "after")
 
 
+def supplemental(stage):
+    # Separate cold processes, outside every formal trace and output interval.
+    base=OUT/stage
+    cwd=path(ROOT,CWD)
+    def enter():
+        os.chroot(ROOT)
+        os.chdir(CWD)
+    env=dict(s.split("=",1) for s in PLAN["env"])
+    for pic in sorted(Path("/pictures").glob("*.png")):
+        require(not (cwd/pic.name).exists() and not (cwd/"extra.webp").exists(),"extra files")
+        shutil.copyfile(pic,cwd/pic.name)
+        cmd=[str(CWD/"dynamic/bin/cwebp"),"-quiet","-q","75","-m","4","-sharp_yuv",
+             str(CWD/pic.name),"-o",str(CWD/"extra.webp")]
+        begin=clock()
+        proc=subprocess.Popen(cmd,env=env,preexec_fn=enter,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        out,err=proc.communicate()
+        require(not proc.returncode and not out and not err,"supplemental encode")
+        write(base/(pic.stem+".json"),dict(pid=proc.pid,start=begin,end=clock(),status=proc.returncode,
+              argv=cmd,env=env,source=digest(cwd/pic.name),output=digest(cwd/"extra.webp"),files=identities(ROOT)))
+        (cwd/pic.name).unlink()
+        (cwd/"extra.webp").rename(base/(pic.stem+".webp"))
+    require(tree(ROOT)==read(Path("/expected.json"))[stage],"cold launch altered install")
+
+
 def controls():
     # Only operate on a disposable copy, after the clean A/B/A run has completed.
     shutil.copytree(ROOT, NEG, symlinks=True)
@@ -195,6 +219,8 @@ def main():
           glibc=os.confstr("CS_GNU_LIBC_VERSION"), boot=Path("/proc/sys/kernel/random/boot_id").read_text(),
           cmdline=Path("/proc/cmdline").read_text(), plan=digest("/plan.json"), scripts=digest("/scripts.json"),
           tools={p: digest(p) for p in ("/usr/bin/python3", "/usr/bin/gdb", "/decoder", "/candidate")}))
+    if "grade" in PLAN and PLAN["arch"]=="x86_64":
+        (OUT/"isa.json").write_bytes(subprocess.check_output(["/isa"]))
     d1.compare.checks()
     shutil.copyfile(path(ROOT, CWD/"dynamic/lib"/LIB), "/original")
     for stage in STAGES:
@@ -202,6 +228,8 @@ def main():
             withdraw(ROOT)
             install(ROOT, "/candidate" if stage == "B" else "/original")
         run(ROOT, stage)
+        if stage!="calibration" and (OUT/"isa.json").exists():
+            supplemental(stage)
     controls()
     decode()
     write(OUT/"finish.json", dict(ns=clock(), target=tree(ROOT), scripts=tree(Path("/tools"))))

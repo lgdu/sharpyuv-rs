@@ -19,16 +19,23 @@ def symbol(f,logical,name,va):
     return dict(path=logical,fn=name,va=va,offset=off)
 
 
-def rust(f,obj):
+def rust(f,obj,pipeline=False):
     names = ['sharpyuv_c::buffer','__rust_alloc','__rdl_alloc']
+    if pipeline:
+        names[0]='sharpyuv::engine::Pipeline::new'
     table = Path(str(f)+'.nm').read_text()
     aux = []
     for name in names:
         values = [int(line.split()[0],16) for line in table.splitlines() if line.split()[2:]==[name]]
-        need(len(values)==(2 if name==names[0] else 1),'Rust site '+name)
+        need(len(values)==(2 if name==names[0] and not pipeline else 1),'Rust site '+name)
         for i,va in enumerate(values):
             key = 'buffer'+str(i) if name==names[0] else name
             aux.append(symbol(f,obj['path'],key,va))
+    if pipeline:
+        import provenance
+        aux[0]['fn']='pipeline'
+        va=provenance.workspace(f,aux[0],f.parent.parent.name)
+        aux.append(symbol(f,obj['path'],'grow',va))
     obj['rust'] = aux
 
 

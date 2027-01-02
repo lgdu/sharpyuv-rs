@@ -69,7 +69,8 @@ def arm():
              'YUVA allocation must precede injection')
     trial = dict(request=request,events=[],changes=[],start=obs.clock())
     obs.trace['allocations'].append(trial)
-    for sym in obs.cfg['aux']:
+    sites = obs.cfg['aux']
+    for sym in [v for v in sites if v['fn']=='pipeline'] or sites:
         mark('arm',address(sym),sym['fn'])
 
 
@@ -92,17 +93,23 @@ def allocation(pc):
     tid = gdb.selected_thread().ptid[1]
     if symbol!='return':
         ret = obs.reg('x30') if obs.arm else obs.read(sp,'<Q')[0]
-        args = [obs.reg(reg) for reg in obs.arg_regs[:2]]
+        args = [obs.reg(reg) for reg in obs.arg_regs[:3 if symbol=='grow' else 2]]
         ev = dict(kind='entry',fn=symbol,pc=pc,sp=sp,tid=tid,ret=ret,args=args,ns=obs.clock())
         trial['events'].append(ev)
         stack.append(ev)
         if ret not in probes:
             mark('arm',ret,'return')
+        if symbol=='pipeline':
+            for target in obs.cfg['aux']:
+                if target['fn']!='pipeline':
+                    mark('arm',address(target),target['fn'])
         if symbol=='malloc':
-            size = 75 if obs.cfg['provider']=='B' else 72
+            pipeline = stack[0]['fn']=='pipeline'
+            size = 75 if obs.cfg['provider']=='B' and not pipeline else 72
             need(args[0]==size,f"unexpected allocation {args[0]} at {ret:#x}")
             if obs.cfg['provider']=='B':
-                need([v['fn'] for v in stack]==['buffer0','__rust_alloc','__rdl_alloc','malloc'],
+                prefix = ['pipeline','grow'] if pipeline else ['buffer0']
+                need([v['fn'] for v in stack]==prefix+['__rust_alloc','__rdl_alloc','malloc'],
                      'wrong Rust allocation site')
             if request==2 and obs.cfg['mode']=='allocation':
                 # glibc rejects this test-only size before touching the heap.
@@ -115,6 +122,11 @@ def allocation(pc):
             need(sp==ev['sp']+(0 if obs.arm else 8),'allocator stack')
             trial['events'].append(dict(kind='return',fn=ev['fn'],pc=pc,sp=sp,tid=tid,
                                         result=obs.reg(obs.result_reg),ns=obs.clock()))
+            if ev['fn']=='grow':
+                trial['events'][-1]['vector'] = obs.read(ev['args'][0],'<3Q')
+                for addr,name in list(probes.items()):
+                    if name!='return':
+                        mark('drop',addr,name)
             if ev['fn'].startswith('buffer'):
                 head = obs.read(ev['args'][0],'<Q')[0]
                 trial['events'][-1]['vector'] = ([head] if head==1<<63 else obs.read(ev['args'][0],'<3Q'))

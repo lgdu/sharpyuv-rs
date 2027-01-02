@@ -175,6 +175,11 @@ def parents(e,arch,b):
         files['../decoder.so']='dynamic/lib/libwebpdecoder.so.3.2.0'
     for tier in ['static','dynamic']:
         files['../parents/'+arch+'/'+tier+'-CMakeCache.txt']='upstream/'+tier+'/CMakeCache.txt'
+    sdk=d1['candidate']['sdk.tar.gz'][1]
+    if (e/'p1-manifest.json').is_file():
+        import p1_inputs
+        sdk=p1_inputs.verify(d,read(d/'parent-d1-frozen-selection.json'),read(d/'parent-d1-candidate-build.json'))
+        files={k:v for k,v in files.items() if not v.startswith(('candidate/','frozen/'))}
     for key,relative in files.items():
         group,sub=relative.split('/',1)
         path=d/key
@@ -186,7 +191,7 @@ def parents(e,arch,b):
         need(sha((d/name).read_bytes())==m['links']['A/client/'+src][1],'M1 static calibrator')
     need(sha((e/'parents/cpu.h').read_bytes())==b['cpu_header']
          ==read(d/'parent-d1-upstream-source.json')['src/dsp/cpu.h'][1],'CPU header')
-    return dict(archive=b['parent'],dynamic=b['d1'],sdk=d1['candidate']['sdk.tar.gz'][1],
+    return dict(archive=b['parent'],dynamic=b['d1'],sdk=sdk,
                 libwebp=b['webp_archive'],shared=b['shared'][WEB]['sha256'],
                 cwebp=b['shared']['cwebp']['sha256'],build_id=read(d/'parent-d1-frozen-selection.json')['build_id'])
 

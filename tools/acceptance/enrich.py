@@ -101,7 +101,7 @@ def dev(a,inputs,d):
         write(d/'dev.json',dict(links=links,log=log,cwd=tmp,env=env,sdk=digest(sdk),archive=digest(lib/'libsharpyuv.a')))
 
 
-def get(e):
+def get(e,roots=None):
     base=e/'additional'
     lock=read(e/'rules.json')
     for k,h in lock['acquire'].items():
@@ -116,7 +116,7 @@ def get(e):
               for k in lock['acquire']}
     shutil.copyfile(W/'deps/libwebp-1.6.0.tar.gz',base/'upstream.tar.gz')
     for a in ARCH:
-        inputs=W/('m2/verified/x86/d1' if a=='x86_64' else 'arch/verified/arm-static/d1')
+        inputs=roots/a if roots else W/('m2/verified/x86/d1' if a=='x86_64' else 'arch/verified/arm-static/d1')
         d=base/a
         d.mkdir()
         def git(*args):

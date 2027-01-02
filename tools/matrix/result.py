@@ -191,7 +191,7 @@ def run_group(e,arch,grade,rows,planned,b,maps,decoder,freeze):
         tests.update(rejected)
     return dict(machine=meta,selection=calibrated,counts=phases,compared=dict(comparisons),
                 function_bindings_closed=f1_bindings,cwebp_controls=ctrl_events,negative=tests,
-                status=['matrix verified','outputs identical','scoped to frozen M1 artifacts',
+                status=['matrix verified','outputs identical','frozen M1 consumers and P1 SDK' if (e/'p1-manifest.json').is_file() else 'scoped to frozen M1 artifacts',
                         'fault recovery outside matrix','no timing','diagnostic passes only',
                         'coverage and controls verified, replay pending']),results
 
@@ -202,7 +202,7 @@ def review(e,seal):
     expected,actual={},{}
     built={}
     report=dict(rule=freeze['v'],freeze=sha((e/'freeze.json').read_bytes()),roster=freeze['roster'],raw=seal,
-                groups={},diagnostics={},link={},formal_passes=None,release='pending other M2 gates')
+                groups={},diagnostics={},link={},formal_passes=None,release='matrix only' if (e/'p1-manifest.json').is_file() else 'pending other M2 gates')
     decoder=ctypes.CDLL(str((e/'decoder.so').resolve()))
     need(freeze['decoder']==decoder.WebPGetDecoderVersion(),'decoder version')
     for arch in HOSTS:

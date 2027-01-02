@@ -43,11 +43,12 @@ def observer(source, root, arch):
     (root/"init").chmod(0o755)
 
 
-def stage(parent, source, work, model):
+def stage(parent, source, work, model, grade="D2"):
+    from common import executable
     root, raw = work/"initrd", work/"raw"
     root.mkdir(parents=True)
     raw.mkdir()
-    plan = plan_for(parent, model)
+    plan = plan_for(parent, model, grade)
     arch, cwd = plan["arch"], plan["cwd"]
     observer(source, root, arch)
     for script in (HERE.parent/"d1").glob("*.py"):
@@ -89,10 +90,9 @@ def stage(parent, source, work, model):
         shutil.copytree(root/name, raw/name, symlinks=True)
     for name in ("plan.json", "scripts.json", "expected.json"):
         copy(root/name, raw/name)
-    write(raw/"image.json", tree(root))
     elf = raw/"elf"
     elf.mkdir()
-    binary = {n: root/"target"/n.lstrip("/") for n in files if not n.endswith((".png", ".rgba"))}
+    binary = {n: root/"target"/n.lstrip("/") for n in files if executable(root/"target"/n.lstrip("/"))}
     for name, path in {**binary, "candidate": root/"candidate", "decoder": root/"decoder"}.items():
         result = subprocess.check_output(["readelf", "-W", "-h", "-l", "-d", "-V", "--dyn-syms", path],
                                          env=dict(os.environ, LC_ALL="C"))
@@ -106,10 +106,19 @@ def main():
     parser.add_argument("source", type=Path, help="Debian guest files")
     parser.add_argument("work", type=Path)
     parser.add_argument("model", choices=MODELS)
+    parser.add_argument("--grade", choices=["D1","D2"], default="D2")
     args = parser.parse_args()
     work, source = args.work.resolve(), args.source.resolve()
-    root, raw = stage(args.parent.resolve(), source, work, args.model)
+    root, raw = stage(args.parent.resolve(), source, work, args.model, args.grade)
     arm = args.model == "cortex-a72"
+    if (args.parent/"p1-selection.json").exists() and not arm:
+        for name in ["isa","pictures"]:
+            src=args.parent/name
+            if name=="isa":
+                copy(src,root/name)
+            else:
+                shutil.copytree(src,root/name)
+    write(raw/"image.json",tree(root))
     cpio = work/"boot.cpio"
     with cpio.open("xb") as f:
         subprocess.run(["cpio", "--null", "--owner=0:0", "-o", "-H", "newc", "--quiet"], cwd=root,

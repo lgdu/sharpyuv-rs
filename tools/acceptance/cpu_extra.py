@@ -33,10 +33,10 @@ def plan():
     return jobs
 
 
-def files(e):
-    m=W/'matrix/e'
-    grid=W/'grid/e'
-    fault=W/'fault-final/e'
+def files(e,root=None):
+    m=root/'matrix' if root else W/'matrix/e'
+    grid=root/'grid' if root else W/'grid/e'
+    fault=root/'fault' if root else W/'fault-final/e'
     result={'trio.rgba':e/'trio.rgba'}
     for size in DIMS:
         key=('kodim01' if size=='768x512' else size)+'.rgba'
@@ -49,12 +49,12 @@ def files(e):
     return result
 
 
-def run(e):
+def run(e,root=None):
     cpu=e/'cpu'
     cpu.mkdir()
     guest=HERE/'cpu_guest.py'
     isa=W/'arch/cpu/raw/isa'
-    fixed=files(e)
+    fixed=files(e,root)
     for f in (guest,HERE/'cpu_extra.py',isa):
         shutil.copyfile(f,cpu/f.name)
     inputs={k:digest(v) for k,v in fixed.items()}
@@ -104,4 +104,4 @@ def run(e):
 
 
 if __name__=='__main__':
-    run(Path(sys.argv[1]).resolve())
+    run(Path(sys.argv[1]).resolve(),Path(sys.argv[2]).resolve() if len(sys.argv)>2 else None)

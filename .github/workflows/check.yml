@@ -2,7 +2,6 @@ name: Verify SharpYUV
 on:
   pull_request:
   push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       measure:
@@ -76,7 +75,7 @@ jobs:
       - run: |
           rustup toolchain install 1.85.0 --profile minimal
           sudo apt-get update
-          sudo apt-get install -y gdb libpng-dev
+          sudo apt-get install -y gdb libpng-dev pkg-config
           test "$(uname -m)" = "${{ matrix.arch }}"
       - name: Verify stock cwebp replacement and offline replay
         run: python3 tools/d1/smoke.py target/d1
@@ -93,6 +92,13 @@ jobs:
           python3 -IB tools/static/static_smoke.py target/d1 target/m1-static
           python3 -IB tools/check_static_replay.py target/m1-static
           tar -C target/m1-static -czf target/m1-static.tar.gz .
+      - name: Check both assertion modes and zero-call controls on the exact smoke SDK
+        run: bash tools/release/source_grid.sh target/d1 target/linked-grid
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linked-grid-${{ matrix.arch }}
+          path: target/linked-grid/c-api*.csv
+          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: m1-static-${{ matrix.arch }}

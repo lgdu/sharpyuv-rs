@@ -62,18 +62,35 @@ def schedule():
     return items
 
 
-def plan_for(parent, model):
+def plan_for(parent, model, grade="D2"):
     arch = MODELS[model]
     report = read(parent/"report.json")
+    p1 = (parent/"p1-selection.json").is_file()
+    require(grade in ("D1", "D2") and (p1 or grade=="D2"), "deployment mode")
+    manifest = read(parent/"manifest.json")
     require(digest(parent/"report.json") == PARENTS[arch] and
             read(parent/"seal.json")["sha256"] == report["manifest"] == digest(parent/"manifest.json")
-            and read(parent/"manifest.json") == d1.evidence(parent), "untrusted M1 parent")
+            and all(manifest[k] == d1.inventory(parent/k) for k in d1.EVIDENCE
+                    if not p1 or k not in ("candidate", "baseline")), "untrusted M1 parent")
     frozen = read(parent/"frozen/tools.json")
     cwd = frozen["cwd"]
     env = read(parent/"runs/A/01-F1-sharp/trace.json")["env"]
     require(all(read(p)["env"] == env for p in (parent/"runs").glob("*/*/trace.json")), "M1 launch drift")
     binding = {s: read(parent/"runs"/s/"binding.json") for s in STAGES}
     selection = report["selection"]
+    if p1:
+        import p1_inputs
+        selection = read(parent/"p1-selection.json")
+        lib = parent/"candidate/sdk/lib"/LIB
+        require(selection["authority"] == p1_inputs.MANIFEST == digest(parent/"p1-manifest.json")
+                and read(parent/"p1-manifest.json")[arch+"/P1/candidate/sdk.tar.gz"][1] == selection["archive"]
+                and selection["original"] == report["selection"]["original"]
+                and selection["candidate"] == digest(lib) == read(parent/"candidate/build.json")["raw"]["libsharpyuv_c.so"],
+                "P1 replacement")
+        provider = binding["B"]["files"]["lib"]
+        provider["sha256"] = digest(lib)
+        binding["B"]["sharp"] = [dict(item, path=provider["path"]) for item in
+            capture.parse_symbols(lib,(parent/"p1.nm").read_text(),False)]
     require(selection["archive"] == digest(parent/"candidate/sdk.tar.gz"), "SDK provenance")
     cases = schedule()
     targets = {}
@@ -87,7 +104,7 @@ def plan_for(parent, model):
                                 expected_outer=len(capture.calibration.policies(case, arch == "aarch64"))
                                 if direct else int(case in ("sharp", "noasm")),
                                 expected_encodes=int(not direct and case != "version"))
-    return dict(rules=RULES, arch=arch, model=model, cwd=cwd, env=env, binding=binding,
+    return dict(**({"grade":grade} if p1 else {}),rules="v0.7-M3-deploy-1" if p1 else RULES, arch=arch, model=model, cwd=cwd, env=env, binding=binding,
                 selection=selection, schedule=cases, targets=targets, parent=PARENTS[arch],
                 negative=["missing", "coexist", "fallback", "wrong"], glibc=report["platform"],
                 debugger=read(parent/"runs/A/01-F1-sharp/trace.json")["backend"])
@@ -119,4 +136,16 @@ def runtime(parent, plan):
         links["/usr/lib/ld-linux-aarch64.so.1"] = "aarch64-linux-gnu/ld-linux-aarch64.so.1"
     else:
         links["/lib64/ld-linux-x86-64.so.2"] = "../usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"
+    if plan.get("grade") == "D1":
+        for name,item in tree(parent/"dynamic").items():
+            location = cwd+"/dynamic"+name
+            if "link" in item:
+                links[location]=item["link"]
+            else:
+                files[location]=item["sha256"]
     return files, links
+
+
+def executable(path):
+    with path.open("rb") as stream:
+        return stream.read(4)==b"\x7fELF"

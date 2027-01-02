@@ -24,7 +24,12 @@ def origin(d,b):
          and digest(parents/'d1-manifest.json')==read(parents/'d1-seal.json')['sha256']
          and static['d1']['seal.json']==file_id(parents/'d1-seal.json')
          and static['d1']['manifest.json']==file_id(parents/'d1-manifest.json'),'M1 seal chain')
-    for name in ('frozen/selection.json','candidate/build.json','upstream/build.log','upstream/source.json',
+    p1=(d.parent/'p1-manifest.json').is_file()
+    if p1:
+        import p1_inputs
+        p1_inputs.verify(d,selected,build)
+    metadata=() if p1 else ('frozen/selection.json','candidate/build.json')
+    for name in (*metadata,'upstream/build.log','upstream/source.json',
                  'upstream/dynamic/CMakeCache.txt','upstream/static/CMakeCache.txt'):
         need(static['d1'][name]==file_id(parents/('d1-'+name.replace('/','-'))),'M1 record '+name)
     for name in ('sharpyuv.h','sharpyuv_csp.h'):
@@ -34,18 +39,21 @@ def origin(d,b):
         need(file_id(d/'A'/name)==m['upstream'][name]==m['dynamic' if name==LIB else 'static']['lib/'+name],
              'A original')
     need(selected['original']==b['A']['sharp']['sha256'] and selected['candidate']==b['B']['sharp']['sha256']
-         and selected['archive']==b['sdk'] and file_id(d/'sdk.tar.gz')==m['candidate']['sdk.tar.gz']
+         and selected['archive']==b['sdk'] and (p1 or file_id(d/'sdk.tar.gz')==m['candidate']['sdk.tar.gz'])
          and selected['build_id']==build['build_id'] and build['target']==d.name+'-unknown-linux-gnu',
          'M1 selection')
     with tarfile.open(d/'sdk.tar.gz','r:gz') as package:
         for name,raw in ((LIB,'libsharpyuv_c.so'),(ARCHIVE,'libsharpyuv_c.a')):
             sdk = 'sdk/lib/'+name
-            need(file_id(d/'B'/name)==m['candidate'][sdk]==m['candidate']['raw/'+raw]
+            need((p1 or file_id(d/'B'/name)==m['candidate'][sdk]==m['candidate']['raw/'+raw])
                  and digest(d/'B'/name)==build['raw'][raw]==build['artifacts'][raw]['sha256']
                  ==hashlib.file_digest(package.extractfile(sdk),'sha256').hexdigest(),'B provenance '+name)
     for name in ('4x2.rgba','client'):
         need(file_id(d/name)==m['upstream'][name],'calibration identity')
     for p in ('A','B'):
+        if p1:
+            p1_inputs.calibrator(d,p,s_link.selected)
+            continue
         for name in ('binding.json','link.map','client'):
             need(file_id(d/p/name)==static['links'][p+'/client/'+name],'F0 static')
     return dict(m1=b['parent'],d1=b['d1'],sdk=b['sdk'],commit=build['commit'],tree=build['tree'],

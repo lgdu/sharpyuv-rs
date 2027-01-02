@@ -62,6 +62,8 @@ def freeze(e):
             for stage in {j['stage'] for j in jobs}:
                 controls.coverage([(j['phase'],j['entry'],j['mode']) for j in jobs if j['stage']==stage],stage)
     (e/'tools').mkdir()
+    if (e/'p1-manifest.json').is_file():
+        files.append(HERE.parent/'d1/p1_inputs.py')
     for f in files:
         dst = e/'tools'/f.relative_to(HERE.parent)
         dst.parent.mkdir(exist_ok=True)
@@ -69,7 +71,7 @@ def freeze(e):
     dependencies = {Path(sys.executable).resolve(),Path('/lib/x86_64-linux-gnu/libc.so.6').resolve(),
                     Path('/lib64/ld-linux-x86-64.so.2').resolve()}
     inv = snapshot(e)
-    save(e/'freeze.json',dict(version='v0.7-m2-fault-2',time_ns=time.time_ns(),files=inv,vm=vm,
+    save(e/'freeze.json',dict(version='v0.7-m3-fault-1' if (e/'p1-manifest.json').exists() else 'v0.7-m2-fault-2',time_ns=time.time_ns(),files=inv,vm=vm,
          dependencies={str(p):digest(p) for p in dependencies},python=sys.version,
          binaries={p:digest(p) for p in binaries},
          scope='§4.4 only. Linux glibc x86-64 Haswell-noTSX and AArch64 cortex-a72 in TCG. '

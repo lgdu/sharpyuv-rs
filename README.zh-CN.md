@@ -9,6 +9,8 @@
 - 支持 8、10、12、16 位 RGB 输入及 8、10、12 位 YUV 输出，支持奇数尺寸、交错通道和独立平面。
 - 主要工作内存随宽度增长。图像宽 8,000 像素时，主行缓冲区最多占用 736,000 字节，与高度无关。
 
+[Linux GNU SDK v0.1.0](docs/linux-sdk.md) · [静态应用实测](docs/s1-link-x64.md)
+
 ## 实测表现
 
 以 libwebp 1.6.0 自带的 SharpYUV 0.4.2 为基线，原版在 x86-64 上使用 SSE2，在 ARM64 上使用 NEON。每台 Linux 主机上，两种实现均以单线程运行，固定在同一个逻辑核上。
@@ -19,6 +21,10 @@
 | ARM64 · NEON | 6.89× | 85.5% | 39.5% |
 
 两张 Google WebP 图库照片和完整 Kodak 24 张照片按单图比值取几何平均。内存包含输入和输出。[40 组完整结果](docs/results/README.md)还覆盖缩略图、高位深、4800 万像素合成图、PQ 和 HLG。以上数据只衡量颜色转换。
+
+[Linux 原生 F3 验收](docs/m3-native.md)覆盖两种架构的 D1、D2、S1。相同 26 张照片的 WebPEncode 耗时在 x86-64 上下降 38.8%～41.3%，在 AArch64 上下降 34.1%～34.2%。[x86-64 小图进程复测](docs/m3-scan3-x64.md)中，D2 每次启动 cwebp 处理一张 22×18 图片，耗时分别增加 5.27% 和 5.70%。[Linux 发布候选](docs/m4-linux.md)保留上游默认。
+
+[P1 的 WebP 分段对照](docs/m3-layers.md)在另一台原生 x86-64 主机上测了同一批照片。启用 Sharp 后，静态链接客户端的完整 WebPEncode 耗时两轮分别下降 40.5% 和 41.6%。结果限于这台机器和该配置。
 
 [与上一版 Rust `c61f2c5` 交替测试](docs/results/README.md#change-from-the-previous-rust-implementation)时，同一组照片在 x86-64 和 ARM64 上的耗时分别缩短 23.5% 和 15.5%，进程峰值内存分别下降 4.0% 和 1.8%。
 

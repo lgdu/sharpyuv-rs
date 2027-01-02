@@ -25,7 +25,12 @@ def inventory(root):
             for f in sorted(root.rglob('*')) if f.is_file()}
 
 def freeze(e,check):
-    from PIL import __version__
+    p1=(e/'p1-manifest.json').is_file()
+    if p1:
+        __version__='sealed pixels, no resampling'
+        import identity
+    else:
+        from PIL import __version__
     lock=audit.load(e)
     exp=e/'expected'
     exp.mkdir()
@@ -35,10 +40,15 @@ def freeze(e,check):
         parent=W/('m2/verified/x86' if arch=='x86_64' else 'arch/verified/arm-static')
         d=e/arch
         b=screen.read(d/'build.json')
-        for f in ['seal.json','d1/seal.json','d1/frozen/selection.json','d1/candidate/build.json',
-                  'd1/candidate/package.json','d1/upstream/source.json','d1/upstream/build.log']:
-            shutil.copyfile(parent/f,d/('parent-'+f.replace('/','-')))
-        selection=screen.read(parent/'d1/frozen/selection.json')
+        if p1:
+            identity.build(e,arch)
+            identity.parents(e,arch,b)
+            selection=screen.read(d/'parent-d1-frozen-selection.json')
+        else:
+            for f in ['seal.json','d1/seal.json','d1/frozen/selection.json','d1/candidate/build.json',
+                      'd1/candidate/package.json','d1/upstream/source.json','d1/upstream/build.log']:
+                shutil.copyfile(parent/f,d/('parent-'+f.replace('/','-')))
+            selection=screen.read(parent/'d1/frozen/selection.json')
         need(selection['archive']==sha((d/'sdk.tar.gz').read_bytes())
              and selection['original']==b['A']['sharp']['sha256']
              and selection['candidate']==b['B']['sharp']['sha256'],'M1 selection')
@@ -73,6 +83,8 @@ def freeze(e,check):
                   limits=['no formal sweep claim','no F3','not a full M2 release'],
                   na={'S1':'static cwebp optional','log100':'12-bit direct options only'},
                   roster=sha((e/'roster.json').read_bytes()),files=inventory(e))
+    if p1:
+        manifest.update(v='v0.7-M3-P1-matrix',limits=['diagnostic passes only','F3 excluded'])
     put(e/'freeze.json',manifest)
     for f in e.rglob('*'):
         if f.is_file():

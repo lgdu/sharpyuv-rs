@@ -37,7 +37,7 @@ def within(pairs,fn,outer):
     return [p for p in pairs.get(fn,[]) if p[0]['tid']==outer[0]['tid'] and check.inside(outer,p)]
 
 
-def verify_series(f,j,t,obs,src,decoder,arm):
+def verify_series(f,j,t,obs,src,decoder,arm,avx2=True):
     pairs,events,_,_=obs
     known=j['mode']=='known'
     traced=j['phase']!='F2'
@@ -116,7 +116,7 @@ def verify_series(f,j,t,obs,src,decoder,arm):
                      policy['ns']<x['ns'],'external initialization')
                 kernels={capture.KERNELS[v['fn']] for v in events if v['tid']==a['tid'] and
                          v['kind']=='kernel' and x['ns']<v['ns']<r['ns']}
-                need(kernels=={capture.expected_kernel(arm,j['provider']=='B','auto',True)},'dispatch')
+                need(kernels=={capture.expected_kernel(arm,j['provider']=='B','auto',avx2)},'dispatch')
                 item.update(sharp=x['pc'],kernel=next(iter(kernels)))
             if i>=105:
                 intervals.append((a['ns'],z['ns']))
@@ -147,6 +147,8 @@ def assess(e,a,g,vm):
     meta=read(vm/'vm.json')
     approved=lock['guest'][a]
     args=meta['command']
+    avx2=args[args.index('-cpu')+1]=='Haswell-noTSX'
+    need(('avx2' in m['cpu'].split())==avx2,'model features')
     prefix=Path(args[args.index('-initrd')+1]).parent
     need(meta['status']==0 and 'Fault exit=0' in (vm/'console.log').read_text() and
          args==[k.replace('{run}',str(prefix)) for k in approved['command']] and
@@ -193,9 +195,9 @@ def assess(e,a,g,vm):
             old=t['finish']
             obs=provenance.process(d,g,b,j,t,tree)
             if j['who']=='client':
-                observed[j['id']]=provenance.calibrate(f,j,t,obs[1],a=='aarch64')
+                observed[j['id']]=provenance.calibrate(f,j,t,obs[1],a=='aarch64',avx2)
             else:
-                record,outputs=verify_series(f,j,t,obs,src,decoder,a=='aarch64')
+                record,outputs=verify_series(f,j,t,obs,src,decoder,a=='aarch64',avx2)
                 observed[j['id']]=record
                 if j['mode']=='series':
                     if baseline is None:

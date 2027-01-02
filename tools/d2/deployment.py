@@ -25,8 +25,15 @@ def dynamic(file, arch):
     return dict(zip(("NEEDED", "SONAME", "RPATH", "RUNPATH"), tags.values()))
 
 
+def observer_decoder(tags, providers, observer, installed):
+    require(tags["SONAME"] == ["libwebpdecoder.so.3"] and
+            providers.get("libwebpdecoder.so.3") == "libwebpdecoder.so.3.2.0" and
+            digest(observer) == digest(installed), "different observer decoder")
+
+
 def elf_records(raw, parent, plan, files):
-    binaries = {Path(p).name: raw/"target"/p[1:] for p in files if not p.endswith((".rgba", ".png"))}
+    from common import executable
+    binaries = {Path(p).name: raw/"target"/p[1:] for p in files if executable(raw/"target"/p[1:])}
     binaries.update(candidate=parent/"candidate/sdk/lib"/LIB, decoder=parent/"dynamic/lib/libwebpdecoder.so.3")
     require(set(binaries) == {p.stem for p in (raw/"elf").iterdir()}, "ELF record set")
     records, providers, versions = {}, {}, {}
@@ -43,7 +50,11 @@ def elf_records(raw, parent, plan, files):
             require(tags["SONAME"] == ["libsharpyuv.so.0"] and
                     set(re.findall(r"FUNC\s+GLOBAL\s+DEFAULT\s+\d+\s+(SharpYuv\w+)", log)) == set(capture.API),
                     "SharpYUV exports or SONAME")
-        if tags["SONAME"] and name != "candidate":
+        # /decoder is the independent observer, outside the target chroot.
+        # It must never resolve a target DT_NEEDED, even in minimal D2.
+        if name == "decoder" and plan.get("grade") == "D1":
+            observer_decoder(tags, providers, path, binaries["libwebpdecoder.so.3.2.0"])
+        if tags["SONAME"] and name not in ("candidate","decoder"):
             soname, = tags["SONAME"]
             require(soname not in providers, "duplicate SONAME")
             providers[soname] = name

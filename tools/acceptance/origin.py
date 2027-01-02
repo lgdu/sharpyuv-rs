@@ -163,7 +163,7 @@ def review(e,root,a):
     raw=c/'raw'
     b=read(c/'build.json')
     sdk=digest(c/'sdk.tar.gz')
-    sel=read(root/'frozen/selection.json')
+    sel=read(root/'p1-selection.json' if (root/'p1-selection.json').exists() else root/'frozen/selection.json')
     need(b['build_id']==sel['build_id'] and sdk==sel['archive'] and digest(c/'build.json')==
          read(c/'package.json')['build_sha256'],'unbound SDK')
     files=source(d,b)

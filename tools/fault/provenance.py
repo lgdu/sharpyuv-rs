@@ -15,6 +15,20 @@ def offset(f,s):
     need(wanted==s['offset'],'allocator offset')
 
 
+def workspace(f,site,a):
+    # Pinned P1 compiler outputs. Decode the actual call, since there are multiple
+    # finish_grow instantiations with identical names in both final link types.
+    code=f.read_bytes()
+    if a=='aarch64':
+        i=site['offset']+0x160
+        insn=int.from_bytes(code[i:i+4],'little')
+        need(insn>>26==0x25,'workspace BL')
+        return site['va']+0x160+(((insn&0x3ffffff)^0x2000000)-0x2000000)*4
+    i=site['offset']+0x1d3
+    need(code[i]==0xe8,'workspace CALL')
+    return site['va']+0x1d8+int.from_bytes(code[i+1:i+5],'little',signed=True)
+
+
 def verify(e,a):
     d=e/a
     b,links=identity.build(e,a)
@@ -23,6 +37,10 @@ def verify(e,a):
     old=read(parents/'manifest.json')
     original=read(parents/'d1.json')
     candidate=read(d/'parent-d1-candidate-build.json')
+    p1=(e/'p1-manifest.json').exists()
+    if p1:
+        import p1_inputs
+        need(digest(d/'engine.rs')==candidate['files']['src/engine.rs'],'workspace source')
     source=read(d/'parent-d1-upstream-source.json')
     need(digest(d/'lib.rs')==candidate['files']['capi/src/lib.rs'] and
          b['arch']==a and candidate['target']==a+'-unknown-linux-gnu','Rust revision')
@@ -38,7 +56,9 @@ def verify(e,a):
                  'Rust raw output to package')
     need(digest(d/'client')==digest(d/'F0-shared'),'dynamic calibrator')
     for p in ('A','B'):
-        for key in ('link.map','binding.json','client'):
+        if p1:
+            p1_inputs.calibrator(d,p,s_link.selected)
+        for key in (() if p1 else ('link.map','binding.json','client')):
             need(digest(d/p/key)==old['links'][p+'/client/'+key][1],'M1 calibration inputs')
         binding=read(d/p/'binding.json')
         need(binding['inputs']['libsharpyuv.a']==b[p]['archive'] and
@@ -51,10 +71,20 @@ def verify(e,a):
         item=b['B'][who]
         f=d/'B'/(SHARP if who=='sharp' else who)
         nm=Path(str(f)+'.nm').read_text().splitlines()
+        if p1:
+            need([x['fn'] for x in item['rust']]==['pipeline','__rust_alloc','__rdl_alloc','grow'],
+                 'workspace sites')
         for s in item['rust']:
             key=s['fn']
             label='sharpyuv_c::buffer' if key.startswith('buffer') else key
+            if p1:
+                label={'pipeline':'sharpyuv::engine::Pipeline::new',
+                       'grow':'alloc::raw_vec::finish_grow'}.get(key,key)
             vals=[int(line.split()[0],16) for line in nm if line.split()[2:]==[label]]
+            if key=='grow':
+                target=workspace(f,item['rust'][0],a)
+                need(target in vals,'workspace target')
+                vals=[target]
             need(s['path']==item['path'] and s['va']==vals[int(key[-1]) if key.startswith('buffer') else 0],
                  'Rust allocator address')
             offset(f,s)
@@ -128,7 +158,7 @@ def process(d,g,b,j,t,installed):
     return pairs,ev,caller,{s['fn']:resolve(s) for s in aux}
 
 
-def calibrate(f,j,t,ev,arm):
+def calibrate(f,j,t,ev,arm,avx2=True):
     args=(j['mode'],(f/'stdout').read_bytes(),(f/'files/planes').read_bytes(),ev,arm)
     gate=cal.validate(*args)
     gate['controls']=cal.negatives(*args)
@@ -142,7 +172,7 @@ def calibrate(f,j,t,ev,arm):
         for v,policy in zip(seq,cal.policies('policy',arm),strict=True):
             end=next(x['ns'] for x in ev if x['kind']=='return' and x['fn']==v['fn'] and x['ns']>v['ns'])
             kernels={capture.KERNELS[x['fn']] for x in ev if x['kind']=='kernel' and v['ns']<x['ns']<end}
-            chosen=capture.expected_kernel(arm,j['provider']=='B',policy,True)
+            chosen=capture.expected_kernel(arm,j['provider']=='B',policy,avx2)
             need(kernels=={chosen},'calibration dispatch')
             seen.append([policy,chosen])
         gate['dispatch']=seen

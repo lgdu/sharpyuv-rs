@@ -88,13 +88,22 @@ def allocation(t,j,i,op,owner,targets,action):
             need(fn==prior['fn'] and prior['ret']==v['pc'] and prior['sp']+(0 if arm else 8)==v['sp'],
                  'allocation return pairing')
             returns[fn]=v
-    need(not stack and names==(['buffer0','__rust_alloc','__rdl_alloc','malloc'] if rust else ['malloc']),
+    pipeline='pipeline' in targets
+    prefix=['pipeline','grow'] if pipeline else ['buffer0']
+    need(not stack and names==(prefix+['__rust_alloc','__rdl_alloc','malloc'] if rust else ['malloc']),
          'allocation path')
-    size=75 if rust else 72
+    size=75 if rust and not pipeline else 72
     need(entries['malloc']['args'][0]==size,'required buffer size')
     ptr=returns['malloc']['result']
     need((ptr==0)==deny,'actual allocator return')
-    if rust:
+    if pipeline:
+        grow=entries['grow']
+        need(grow['ret']==targets['pipeline']+(0x164 if arm else 0x1d8)
+             and grow['args'][1:]==[2,72],'first workspace')
+        need(all(entries[k]['args']==[72,2] and returns[k]['result']==ptr
+                 for k in ('__rust_alloc','__rdl_alloc')),'Rust allocation result')
+        need(returns['grow']['vector']==([1,2,72] if deny else [0,ptr,72]),'Rust workspace result')
+    elif rust:
         need(entries['buffer0']['args'][1]==75 and
              all(entries[k]['args']==[75,1] and returns[k]['result']==ptr
                  for k in ('__rust_alloc','__rdl_alloc')),'Rust allocation result')
@@ -103,7 +112,7 @@ def allocation(t,j,i,op,owner,targets,action):
         treatment(action,'allocation','x0' if arm else 'rdi',size,(1<<64)-1,entries['malloc'],returns['malloc']['ns'])
     return dict(allocator=names,requested=size,malloc=ptr,returned_null=ptr==0,
                 malloc_event=entries['malloc']['ns'],caller=owner(entries['malloc']['ret']),
-                rust_vector=returns['buffer0']['vector'] if rust else None)
+                rust_vector=returns['grow' if pipeline else 'buffer0']['vector'] if rust else None)
 
 
 def status(j,i,begin,end,pid):

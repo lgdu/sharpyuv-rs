@@ -60,7 +60,10 @@ def check_binding(plan, parent, folder, bindings):
             source = (parent/"candidate/sdk/lib"/LIB if stage == "B" else parent/"upstream"/LIB)
             if file == "webp":
                 source = parent/"dynamic/lib/libwebp.so.7"
-            symbols = capture.parse_symbols(source, (parent/"runs"/stage/nm).read_text(), file == "webp")
+            listing = parent/"runs"/stage/nm
+            if stage=="B" and file=="lib" and "grade" in plan:
+                listing=parent/"p1.nm"
+            symbols = capture.parse_symbols(source, listing.read_text(), file == "webp")
             require(bind[key] == [dict(sym, path=bind["files"][file]["path"]) for sym in symbols],
                     "recomputed ELF offset")
     elif stage != "coexist":
@@ -73,6 +76,9 @@ def orig_maps(parent, stage, direct, fallback):
     name = {"A": ("01-F1-sharp", "06-F1-direct"), "B": ("17-F1-sharp", "22-F1-direct")}[base][direct]
     files = read(parent/"runs"/base/name/"trace.json")["maps"]["files"]
     expected = {name:f["sha256"] for name, f in files.items()}
+    if base=="B" and (parent/"p1-selection.json").is_file():
+        original, = [p for p in expected if p.endswith("/"+LIB)]
+        expected[original]=digest(parent/"candidate/sdk/lib"/LIB)
     if fallback:
         original, = [p for p in expected if p.endswith("/"+LIB)]
         expected[fallback] = expected.pop(original)
@@ -264,8 +270,8 @@ def negative_checks(state, layout, plan, results):
             "output swap", "missing run", "common omission", "duplicate run", "U(0,0) byte 8"]
 
 
-def compute_vm(raw, parent, model):
-    plan = plan_for(parent, model)
+def compute_vm(raw, parent, model, grade="D2"):
+    plan = plan_for(parent, model, grade)
     require(plan == read(raw/"plan.json"), "different schedule or M1 parent")
     files, links = runtime(parent, plan)
     expected = layouts(raw, parent, plan, files, links)
